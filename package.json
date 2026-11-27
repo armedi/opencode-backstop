@@ -23,7 +23,8 @@
   "author": "Armedi",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "eval:live": "bun scripts/eval-live.ts"
   },
   "engines": {
     "node": ">=24"
