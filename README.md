@@ -34,7 +34,7 @@ Local checkout (a directory path; relative paths resolve from the config file):
 }
 ```
 
-With options:
+With options (recommended when you want backstop active only for specific models):
 
 ```jsonc
 {
@@ -43,9 +43,9 @@ With options:
     {
       "package": "opencode-backstop",
       "options": {
+        "models": ["*deepseek*"],
         "model": "opencode/jev-1.13-free",
         "skill": true,
-        "autoinvoke": true,
         "signalThreshold": 0.5
       }
     }
@@ -57,12 +57,14 @@ A local directory uses the same object form with `"package": "./opencode-backsto
 
 ## Options
 
-| Option            | Type                  | Default  | Description                                                                                                                       |
-| ----------------- | --------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `model`           | `string \| object`    | auto     | Decision model as `"providerID/modelID"` (or `{ providerID, id }`). When omitted, OpenCode lists `decision` models and prefers a `jev*` model by ID or family. |
-| `skill`           | `boolean`             | `true`   | Register the bundled `backstop` skill. Set to `false` to keep only the tool.                                                       |
-| `autoinvoke`      | `boolean`             | `true`   | Allow the model to invoke the `backstop` skill on its own. When `false`, it must be invoked explicitly.                            |
-| `signalThreshold` | `number` in `(0, 1]`  | `0.5`    | Minimum predicate probability for a signal to be reported as elevated in the decision `reason`. It does not change the chosen action. |
+| Option             | Type                 | Default                    | Description                                                                                                                                                                                    |
+| ------------------ | -------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `models`           | `string[]`           | all models                 | Glob patterns (e.g. `"*deepseek*"`, `"commandcode/deepseek/*"`) or exact `"providerID/modelID"` / `"modelID"` strings (case-insensitive). When set, `session.hook("context")` exposes `backstop_check` and auto-injects the `backstop` skill into `event.system` **only** for matching sessions, stripping `backstop_check` from all other models. |
+| `includeSubagents` | `boolean`            | `false`                    | When `models` is set, whether child subagent sessions (`parentID` present) also activate backstop. Keeping this `false` prevents `explore`/`general` subagents on DeepSeek from self-escalating. |
+| `model`            | `string \| object`   | auto                       | Decision model as `"providerID/modelID"` (or `{ providerID, id }`). When omitted, OpenCode lists `decision` models and prefers a `jev*` model by ID or family.                                  |
+| `skill`            | `boolean`            | `true`                     | Register (and, when `models` is set, auto-inject) the bundled `backstop` skill. Set to `false` to keep only the tool.                                                                          |
+| `autoinvoke`       | `boolean`            | `false` with `models`, else `true` | Controls the registered skill's global `autoinvoke` flag. Defaults to `false` when `models` is set so non-matching models pay zero context load while matching sessions get auto-injected via hook. |
+| `signalThreshold`  | `number` in `(0, 1]` | `0.5`                      | Minimum predicate probability for a signal to be reported as elevated in the decision `reason`. It does not change the chosen action.                                                          |
 
 Invalid options fail plugin setup with a clear error (for example a malformed model reference or
 `signalThreshold` outside `(0, 1]`).

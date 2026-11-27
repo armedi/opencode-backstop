@@ -33,12 +33,23 @@ interface FakeToolContext {
   readonly progress: (update: Record<string, unknown>) => Promise<void>
 }
 
+interface FakeSessionContextEvent {
+  readonly sessionID: string
+  readonly agent: string
+  readonly model: { readonly providerID: string; readonly id: string; readonly variant?: string }
+  system: Array<{ readonly type: "text"; readonly text: string }>
+  messages: Array<{ readonly role: string; readonly content: unknown }>
+  tools: Record<string, { description: string; input: Record<string, unknown> }>
+  options: Record<string, unknown>
+}
+
 interface HarnessOptions {
   readonly pluginOptions?: unknown
   readonly answers?: readonly DecisionAnswer[]
   readonly cost?: number
   readonly tokens?: { readonly input?: number; readonly output?: number }
   readonly existingSkill?: RegisteredSkill
+  readonly sessions?: Readonly<Record<string, { readonly parentID?: string }>>
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -47,6 +58,8 @@ function createHarness(options: HarnessOptions = {}) {
   const progressCalls: Array<Record<string, unknown>> = []
   const decisionCalls: Array<{ readonly input: any; readonly requestOptions: any }> = []
   const listCalls: unknown[] = []
+  const sessionGetCalls: string[] = []
+  const contextHooks: Array<(event: FakeSessionContextEvent) => Promise<void> | void> = []
   const disposed: string[] = []
 
   let toolTransformCalls = 0
@@ -115,6 +128,26 @@ function createHarness(options: HarnessOptions = {}) {
         }
       },
     },
+    session: {
+      get: async ({ sessionID }: { readonly sessionID: string }) => {
+        sessionGetCalls.push(sessionID)
+        const entry = options.sessions?.[sessionID]
+        return { id: sessionID, ...(entry?.parentID ? { parentID: entry.parentID } : {}) }
+      },
+      hook: async (
+        name: string,
+        callback: (event: FakeSessionContextEvent) => Promise<void> | void,
+      ) => {
+        if (name === "context") {
+          contextHooks.push(callback)
+        }
+        return {
+          dispose: async () => {
+            disposed.push(`session.hook:${name}`)
+          },
+        }
+      },
+    },
     experimental: {
       generate: {
         decisions: async (input: any, requestOptions: any) => {
@@ -148,6 +181,8 @@ function createHarness(options: HarnessOptions = {}) {
     progressCalls,
     decisionCalls,
     listCalls,
+    sessionGetCalls,
+    contextHooks,
     disposed,
     existingSkill: options.existingSkill,
     get toolTransformCalls() {
@@ -313,8 +348,128 @@ describe("backstop plugin", () => {
     const cleanup = await plugin.setup(harness.ctx)
     if (typeof cleanup !== "function") throw new Error("expected a cleanup function")
 
+    expect(harness.contextHooks).toHaveLength(0)
     expect(harness.disposed).toEqual([])
     await cleanup()
     expect(harness.disposed).toEqual(["tool", "skill"])
+  })
+
+  test("model-scoped mode gates backstop_check and auto-injects the skill only for matching top-level sessions", async () => {
+    const harness = createHarness({
+      pluginOptions: { models: ["*deepseek*"] },
+      sessions: {
+        ses_top: {},
+        ses_child: { parentID: "ses_top" },
+      },
+    })
+    const cleanup = await plugin.setup(harness.ctx)
+    expect(harness.addedSkills[0]?.autoinvoke).toBe(false)
+    expect(harness.contextHooks).toHaveLength(1)
+    const hook = harness.contextHooks[0]!
+
+    // Matching top-level DeepSeek session: keeps tool and injects skill into system.
+    const deepseekEvent: FakeSessionContextEvent = {
+      sessionID: "ses_top",
+      agent: "build",
+      model: { providerID: "commandcode", id: "deepseek/deepseek-v4.1-flash" },
+      system: [{ type: "text", text: "base prompt" }],
+      messages: [],
+      tools: {
+        read: { description: "read", input: {} },
+        backstop_check: { description: "gate", input: {} },
+      },
+      options: {},
+    }
+    await hook(deepseekEvent)
+    expect(deepseekEvent.tools.backstop_check).toBeDefined()
+    expect(deepseekEvent.system).toHaveLength(2)
+    expect(deepseekEvent.system[1]?.text).toContain('<skill_content name="backstop">')
+    expect(deepseekEvent.system[1]?.text).toContain("backstop_check")
+
+    // Calling hook again on the same session memoizes session.get and avoids duplicate skill injection.
+    await hook(deepseekEvent)
+    expect(harness.sessionGetCalls).toEqual(["ses_top"])
+    expect(deepseekEvent.system).toHaveLength(2)
+
+    // Non-matching frontier model: deletes backstop_check tool and injects nothing.
+    const opusEvent: FakeSessionContextEvent = {
+      sessionID: "ses_top",
+      agent: "build",
+      model: { providerID: "claude-agent", id: "opus" },
+      system: [{ type: "text", text: "base prompt" }],
+      messages: [],
+      tools: {
+        read: { description: "read", input: {} },
+        backstop_check: { description: "gate", input: {} },
+      },
+      options: {},
+    }
+    await hook(opusEvent)
+    expect(opusEvent.tools.backstop_check).toBeUndefined()
+    expect(opusEvent.tools.read).toBeDefined()
+    expect(opusEvent.system).toHaveLength(1)
+
+    // Matching model on a child subagent session: excluded by default.
+    const childEvent: FakeSessionContextEvent = {
+      sessionID: "ses_child",
+      agent: "general",
+      model: { providerID: "commandcode", id: "deepseek/deepseek-v4.1-flash" },
+      system: [{ type: "text", text: "base prompt" }],
+      messages: [],
+      tools: {
+        backstop_check: { description: "gate", input: {} },
+      },
+      options: {},
+    }
+    await hook(childEvent)
+    expect(childEvent.tools.backstop_check).toBeUndefined()
+    expect(childEvent.system).toHaveLength(1)
+
+    if (typeof cleanup === "function") await cleanup()
+    expect(harness.disposed).toEqual(["tool", "skill", "session.hook:context"])
+  })
+
+  test("skips duplicate injection when the skill is already present in messages", async () => {
+    const harness = createHarness({
+      pluginOptions: { models: ["*deepseek*"], includeSubagents: true },
+    })
+    await plugin.setup(harness.ctx)
+    const hook = harness.contextHooks[0]!
+
+    const event: FakeSessionContextEvent = {
+      sessionID: "ses_manual",
+      agent: "build",
+      model: { providerID: "opencode", id: "deepseek-v4.1-flash-free" },
+      system: [{ type: "text", text: "base prompt" }],
+      messages: [{ role: "user", content: '<skill_content name="backstop">\n...\n</skill_content>' }],
+      tools: { backstop_check: { description: "gate", input: {} } },
+      options: {},
+    }
+    await hook(event)
+    expect(event.tools.backstop_check).toBeDefined()
+    expect(event.system).toHaveLength(1)
+    expect(harness.sessionGetCalls).toHaveLength(0)
+  })
+
+  test("includeSubagents activates backstop in child sessions and skill: false skips injection", async () => {
+    const harness = createHarness({
+      pluginOptions: { models: ["*deepseek*"], includeSubagents: true, skill: false },
+      sessions: { ses_child: { parentID: "ses_top" } },
+    })
+    await plugin.setup(harness.ctx)
+    const hook = harness.contextHooks[0]!
+
+    const event: FakeSessionContextEvent = {
+      sessionID: "ses_child",
+      agent: "general",
+      model: { providerID: "commandcode", id: "deepseek/deepseek-v4.1-flash" },
+      system: [{ type: "text", text: "base prompt" }],
+      messages: [],
+      tools: { backstop_check: { description: "gate", input: {} } },
+      options: {},
+    }
+    await hook(event)
+    expect(event.tools.backstop_check).toBeDefined()
+    expect(event.system).toHaveLength(1)
   })
 })

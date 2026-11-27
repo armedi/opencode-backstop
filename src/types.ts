@@ -62,6 +62,8 @@ export type AnyBackstopDecision = {
 /** User-facing plugin configuration. */
 export interface BackstopPluginOptions {
   readonly model?: string | ModelRef
+  readonly models?: readonly string[]
+  readonly includeSubagents?: boolean
   readonly skill?: boolean
   readonly autoinvoke?: boolean
   readonly signalThreshold?: number
@@ -70,6 +72,8 @@ export interface BackstopPluginOptions {
 /** Plugin options after defaults have been applied. */
 export interface ResolvedPluginOptions {
   readonly model?: ModelRef
+  readonly models?: readonly string[]
+  readonly includeSubagents: boolean
   readonly skill: boolean
   readonly autoinvoke: boolean
   readonly signalThreshold: number

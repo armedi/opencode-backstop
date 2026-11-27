@@ -100,6 +100,47 @@ export function parseModelRef(raw: unknown): ModelRef | undefined {
   throw new Error(`Invalid "model" option: ${MODEL_HINT}`)
 }
 
+/** Escapes regex metacharacters except glob wildcards `*` and `?`. */
+function globToRegExp(pattern: string): RegExp {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+  const source = escaped.replace(/\*/g, ".*").replace(/\?/g, ".")
+  return new RegExp(`^${source}$`, "i")
+}
+
+/**
+ * Matches a model reference against a single pattern (exact or glob with `*`/`?`,
+ * case-insensitive) tested against both `"providerID/id"` and bare `"id"`.
+ */
+export function matchesModelPattern(model: ModelRef, pattern: string): boolean {
+  const trimmed = pattern.trim()
+  if (trimmed.length === 0) return false
+
+  const regex = globToRegExp(trimmed)
+  const full = `${model.providerID}/${model.id}`
+  return regex.test(full) || regex.test(model.id)
+}
+
+/** Returns true when `model` matches any configured pattern. */
+export function matchesAnyModel(model: ModelRef, patterns: readonly string[]): boolean {
+  return patterns.some((pattern) => matchesModelPattern(model, pattern))
+}
+
+function parseModelPatterns(raw: unknown): readonly string[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw)) {
+    throw new Error('Invalid "models" option: expected an array of non-empty model pattern strings.')
+  }
+
+  const patterns: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== "string" || entry.trim().length === 0) {
+      throw new Error('Invalid "models" option: every entry must be a non-empty string.')
+    }
+    patterns.push(entry.trim())
+  }
+  return patterns
+}
+
 /** Applies defaults and validates raw plugin options. */
 export function parseOptions(raw: unknown): ResolvedPluginOptions {
   const record =
@@ -108,8 +149,11 @@ export function parseOptions(raw: unknown): ResolvedPluginOptions {
       : (raw as Record<string, unknown>)
 
   const model = parseModelRef(record.model)
+  const models = parseModelPatterns(record.models)
+  const includeSubagents = typeof record.includeSubagents === "boolean" ? record.includeSubagents : false
   const skill = typeof record.skill === "boolean" ? record.skill : true
-  const autoinvoke = typeof record.autoinvoke === "boolean" ? record.autoinvoke : true
+  const autoinvoke =
+    typeof record.autoinvoke === "boolean" ? record.autoinvoke : models === undefined
 
   let signalThreshold = 0.5
   if (record.signalThreshold !== undefined) {
@@ -127,7 +171,7 @@ export function parseOptions(raw: unknown): ResolvedPluginOptions {
     signalThreshold = value
   }
 
-  return { model, skill, autoinvoke, signalThreshold }
+  return { model, models, includeSubagents, skill, autoinvoke, signalThreshold }
 }
 
 // ---------------------------------------------------------------------------

@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 
 import {
   evaluateBackstop,
+  matchesAnyModel,
+  matchesModelPattern,
   parseModelRef,
   parseOptions,
   resolveDecisionModel,
@@ -185,6 +187,55 @@ describe("parseOptions", () => {
     for (const signalThreshold of [0, -0.1, 1.2, Number.NaN, "0.5", Number.POSITIVE_INFINITY]) {
       expect(() => parseOptions({ signalThreshold })).toThrow(/signalThreshold/)
     }
+  })
+
+  test("parses models and includeSubagents, defaulting autoinvoke to false when models is set", () => {
+    const scoped = parseOptions({ models: [" *deepseek* ", "opencode/big-pickle"] })
+    expect(scoped.models).toEqual(["*deepseek*", "opencode/big-pickle"])
+    expect(scoped.includeSubagents).toBe(false)
+    expect(scoped.autoinvoke).toBe(false)
+
+    const explicit = parseOptions({
+      models: ["*deepseek*"],
+      includeSubagents: true,
+      autoinvoke: true,
+    })
+    expect(explicit.includeSubagents).toBe(true)
+    expect(explicit.autoinvoke).toBe(true)
+
+    const empty = parseOptions({ models: [] })
+    expect(empty.models).toEqual([])
+    expect(empty.autoinvoke).toBe(false)
+  })
+
+  test("rejects malformed models options", () => {
+    for (const models of ["*deepseek*", 42, {}, [""], ["  "], [123]]) {
+      expect(() => parseOptions({ models })).toThrow(/models/)
+    }
+  })
+})
+
+describe("matchesModelPattern / matchesAnyModel", () => {
+  const deepseek = { providerID: "commandcode", id: "deepseek/deepseek-v4.1-flash" }
+  const opus = { providerID: "claude-agent", id: "opus" }
+
+  test("matches glob patterns case-insensitively against full ref and bare ID", () => {
+    expect(matchesModelPattern(deepseek, "*deepseek*")).toBe(true)
+    expect(matchesModelPattern(deepseek, "*DEEPSEEK*")).toBe(true)
+    expect(matchesModelPattern(deepseek, "commandcode/deepseek/*")).toBe(true)
+    expect(matchesModelPattern(deepseek, "deepseek/deepseek-v4.?-flash")).toBe(true)
+    expect(matchesModelPattern(opus, "*deepseek*")).toBe(false)
+  })
+
+  test("escapes regex metacharacters like dots in version numbers", () => {
+    expect(matchesModelPattern(deepseek, "commandcode/deepseek/deepseek-v4.1-flash")).toBe(true)
+    expect(matchesModelPattern(deepseek, "commandcode/deepseek/deepseek-v4X1-flash")).toBe(false)
+  })
+
+  test("matchesAnyModel checks across all configured patterns", () => {
+    expect(matchesAnyModel(deepseek, ["openai/*", "*deepseek*"])).toBe(true)
+    expect(matchesAnyModel(opus, ["openai/*", "*deepseek*"])).toBe(false)
+    expect(matchesAnyModel(deepseek, [])).toBe(false)
   })
 })
 
