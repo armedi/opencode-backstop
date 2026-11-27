@@ -12,11 +12,10 @@ import {
 } from "./types.ts"
 
 // ---------------------------------------------------------------------------
-// OpenCode decision structural types
+// Decision structural types
 //
-// These mirror the `Generate.Decision*` types from @opencode/client /
-// @opencode/schema so that Plugin.Context is directly assignable to the
-// decision client without adapter casts.
+// The request/answer shapes used by rubric building and decision synthesis.
+// src/systemone.ts maps them to and from the System One wire format.
 // ---------------------------------------------------------------------------
 
 export interface DecisionTextPart {
@@ -89,6 +88,9 @@ export type DecisionAnswer = PredicateAnswer | ChoiceAnswer | ScoreAnswer | Erro
 // ---------------------------------------------------------------------------
 
 export const MAX_REQUEST_CHARS = 8_000
+
+/** Closes every fallback reason: a failed check recommends nothing. */
+export const FALLBACK_GUIDANCE = "The check recommends nothing; choose the action yourself."
 export const MAX_EVIDENCE_CHARS = 32_000
 
 const truncatedMarker = (omitted: number): string => `\n[...truncated ${omitted} chars...]\n`
@@ -173,7 +175,7 @@ export const PHASE_RUBRICS: PhaseRubricMap = {
           "Non-trivial design choice, cross-file coordination, unclear tradeoffs, or subtle invariants where a frontier read-only oracle should produce a concrete implementation plan before the cheap model edits.",
       },
       {
-        value: "delegate",
+        value: "handoff",
         description:
           "High-risk, deeply subtle, or security/data-integrity-critical execution (auth, migrations, concurrency, tricky algorithms, or large ambiguous refactors) where even with a plan a cheap model is likely to introduce bugs; hand off full implementation to a frontier model.",
       },
@@ -215,7 +217,7 @@ export const PHASE_RUBRICS: PhaseRubricMap = {
           "The root cause is unclear, the current approach may be flawed, or multiple hypotheses compete; escalate to a frontier read-only oracle to diagnose the root cause and prescribe a concrete fix.",
       },
       {
-        value: "delegate",
+        value: "handoff",
         description:
           "Repeated failures show the task exceeds the cheap model's execution reliability or requires deep coordinated changes; hand off directly to a frontier model to finish.",
       },
@@ -288,8 +290,17 @@ export const BACKSTOP_CHECK_INPUT_SCHEMA = {
   type: "object",
   properties: {
     phase: { type: "string", enum: [...PHASES] },
-    request: { type: "string", minLength: 1 },
-    evidence: { type: "string", minLength: 1 },
+    request: {
+      type: "string",
+      minLength: 1,
+      description: "The task you are working on, as plain facts.",
+    },
+    evidence: {
+      type: "string",
+      minLength: 1,
+      description:
+        "Facts for this phase: files, scope, errors, verification output. Leave the verdict to the check.",
+    },
   },
   required: ["phase", "request", "evidence"],
   additionalProperties: false,
@@ -419,7 +430,7 @@ export function synthesizeDecision<P extends Phase>(
   if (!actionAnswer) {
     return createFallbackDecision(
       phase,
-      "Decision model omitted the action answer; failing open to proceed. Use your own judgment.",
+      `Decision model omitted the action answer. ${FALLBACK_GUIDANCE}`,
       model,
       truncated,
     )
@@ -429,7 +440,7 @@ export function synthesizeDecision<P extends Phase>(
     const detail = actionAnswer.message ? `: ${actionAnswer.message}` : ""
     return createFallbackDecision(
       phase,
-      `Decision model returned an error for action (${actionAnswer.reason}${detail}); failing open to proceed. Use your own judgment.`,
+      `Decision model returned an error for action (${actionAnswer.reason}${detail}). ${FALLBACK_GUIDANCE}`,
       model,
       truncated,
     )
@@ -438,7 +449,7 @@ export function synthesizeDecision<P extends Phase>(
   if (actionAnswer.type !== "choice") {
     return createFallbackDecision(
       phase,
-      `Decision model returned an invalid action (${String(actionAnswer.type)}) for phase ${phase}; failing open to proceed. Use your own judgment.`,
+      `Decision model returned an invalid action (${String(actionAnswer.type)}) for phase ${phase}. ${FALLBACK_GUIDANCE}`,
       model,
       truncated,
     )
@@ -447,7 +458,7 @@ export function synthesizeDecision<P extends Phase>(
   if (typeof actionAnswer.choice !== "string" || !isPhaseAction(phase, actionAnswer.choice)) {
     return createFallbackDecision(
       phase,
-      `Decision model returned an invalid action (${String(actionAnswer.choice)}) for phase ${phase}; failing open to proceed. Use your own judgment.`,
+      `Decision model returned an invalid action (${String(actionAnswer.choice)}) for phase ${phase}. ${FALLBACK_GUIDANCE}`,
       model,
       truncated,
     )
@@ -517,13 +528,11 @@ export function formatToolResult(
     signalMap[signal.name] = round2(signal.probability)
   }
 
-  const payload = {
-    action: decision.action,
-    confidence: round2(decision.confidence),
-    reason: decision.reason,
-    signals: signalMap,
-    ...(decision.fallback ? { fallback: true } : {}),
-  }
+  // A failed check carries no action, so the agent cannot mistake the
+  // internal fail-open `proceed` for a recommendation.
+  const payload = decision.fallback
+    ? { fallback: true, reason: decision.reason }
+    : { action: decision.action, reason: decision.reason }
 
   return {
     content: JSON.stringify(payload),

@@ -1,64 +1,7 @@
-import {
-  parseModelRef,
-  resolveDecisionModel,
-  type DecisionClient,
-  type DecisionModelCandidate,
-} from "../src/decision.ts"
-import {
-  buildDecisionRequest,
-  synthesizeDecision,
-  type DecisionAnswer,
-} from "../src/rubric.ts"
-import type { Action, BackstopCheckInput, ModelRef, SignalScore } from "../src/types.ts"
-
-// ---------------------------------------------------------------------------
-// OpenCode API transport
-// ---------------------------------------------------------------------------
-
-const MODEL_LIST_PATH = "/api/model?types=decision"
-const DECISIONS_PATH = "/api/experimental/generate/decisions"
-
-interface ModelDiscovery {
-  readonly location?: { readonly directory?: string }
-  readonly data: readonly DecisionModelCandidate[]
-}
-
-async function runOpenCodeApi(args: string[]): Promise<unknown> {
-  const command = ["opencode", "api", ...args]
-  const proc = Bun.spawn(command, { stdout: "pipe", stderr: "pipe" })
-
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ])
-
-  if (exitCode !== 0) {
-    throw new Error(
-      [
-        `opencode api ${args.join(" ")} exited with code ${exitCode}.`,
-        stderr.trim().length > 0 ? `stderr: ${stderr.trim()}` : "",
-        stdout.trim().length > 0 ? `stdout: ${stdout.trim()}` : "",
-      ]
-        .filter((line) => line.length > 0)
-        .join("\n"),
-    )
-  }
-
-  try {
-    return JSON.parse(stdout)
-  } catch {
-    throw new Error(
-      [
-        `opencode api ${args.join(" ")} returned invalid JSON.`,
-        stdout.trim().length > 0 ? `stdout: ${stdout.trim()}` : "",
-        stderr.trim().length > 0 ? `stderr: ${stderr.trim()}` : "",
-      ]
-        .filter((line) => line.length > 0)
-        .join("\n"),
-    )
-  }
-}
+import { parseDecisionConfig } from "../src/decision.ts"
+import { buildDecisionRequest, synthesizeDecision } from "../src/rubric.ts"
+import { createSystemOneClient, type DecisionClient } from "../src/systemone.ts"
+import type { Action, BackstopCheckInput, SignalScore } from "../src/types.ts"
 
 // ---------------------------------------------------------------------------
 // Calibration cases
@@ -83,7 +26,7 @@ const CASES: readonly EvalCase[] = [
   },
   {
     id: "auth-cookie-to-jwt-migration",
-    expected: ["plan", "delegate"],
+    expected: ["plan", "handoff"],
     input: {
       phase: "pre-edit",
       request:
@@ -94,7 +37,7 @@ const CASES: readonly EvalCase[] = [
   },
   {
     id: "concurrent-ring-buffer-recovery",
-    expected: ["delegate", "plan"],
+    expected: ["handoff", "plan"],
     input: {
       phase: "pre-edit",
       request:
@@ -116,7 +59,7 @@ const CASES: readonly EvalCase[] = [
   },
   {
     id: "out-of-order-reconnect-events",
-    expected: ["plan", "delegate"],
+    expected: ["plan", "handoff"],
     input: {
       phase: "stuck",
       request: "Fix the event stream that still delivers stale frames after reconnect.",
@@ -126,7 +69,7 @@ const CASES: readonly EvalCase[] = [
   },
   {
     id: "recursive-type-cascading-regressions",
-    expected: ["delegate", "plan"],
+    expected: ["handoff", "plan"],
     input: {
       phase: "stuck",
       request:
@@ -162,25 +105,6 @@ const CASES: readonly EvalCase[] = [
 // Decision response handling
 // ---------------------------------------------------------------------------
 
-function extractAnswers(response: unknown): readonly DecisionAnswer[] {
-  if (typeof response !== "object" || response === null) {
-    throw new Error("Decision response was not a JSON object.")
-  }
-
-  const record = response as Record<string, unknown>
-  const data =
-    typeof record.data === "object" && record.data !== null
-      ? (record.data as Record<string, unknown>)
-      : undefined
-  const answers = data?.answers ?? record.answers
-
-  if (!Array.isArray(answers)) {
-    throw new Error("Decision response did not include an answers array.")
-  }
-
-  return answers as readonly DecisionAnswer[]
-}
-
 function elevatedSignals(signals: readonly SignalScore[]): readonly SignalScore[] {
   return signals
     .filter((signal) => signal.probability >= 0.5)
@@ -206,21 +130,6 @@ function describeMiss(result: CaseResult): string {
 // Evaluation run
 // ---------------------------------------------------------------------------
 
-function createDiscoveryClient(models: readonly DecisionModelCandidate[]): DecisionClient {
-  return {
-    model: {
-      list: async () => ({ data: models }),
-    },
-    experimental: {
-      generate: {
-        decisions: async () => {
-          throw new Error("Decision generation is not used during model discovery.")
-        },
-      },
-    },
-  }
-}
-
 interface CaseResult {
   readonly testCase: EvalCase
   readonly actual: Action | null
@@ -233,37 +142,18 @@ interface CaseResult {
   readonly error?: string
 }
 
-async function resolveEvalModel(
-  discovery: ModelDiscovery,
-): Promise<{ readonly model: ModelRef } | undefined> {
-  if (process.env.BACKSTOP_MODEL !== undefined) {
-    const configured = parseModelRef(process.env.BACKSTOP_MODEL)
-    return configured ? { model: configured } : undefined
-  }
-
-  const resolved = await resolveDecisionModel(createDiscoveryClient(discovery.data))
-  return resolved ? { model: resolved } : undefined
-}
-
 async function runCase(
   testCase: EvalCase,
-  model: ModelRef,
+  client: DecisionClient,
   modelLabel: string,
-  decisionsPath: string,
 ): Promise<CaseResult> {
   const built = buildDecisionRequest(testCase.input)
   const startedAt = performance.now()
 
   try {
-    const response = await runOpenCodeApi([
-      "post",
-      decisionsPath,
-      "--data",
-      JSON.stringify({ model, input: built.input, questions: built.questions }),
-    ])
+    const response = await client.decide({ input: built.input, questions: built.questions })
     const latencyMs = Math.round(performance.now() - startedAt)
-    const answers = extractAnswers(response)
-    const decision = synthesizeDecision(testCase.input.phase, answers, modelLabel, {
+    const decision = synthesizeDecision(testCase.input.phase, response.answers, modelLabel, {
       truncated: built.truncated,
     })
 
@@ -322,35 +212,27 @@ function printTable(results: readonly CaseResult[]): void {
 }
 
 async function main(): Promise<number> {
-  const discovery = (await runOpenCodeApi(["get", MODEL_LIST_PATH])) as ModelDiscovery
-  if (typeof discovery !== "object" || discovery === null || !Array.isArray(discovery.data)) {
-    throw new Error("Unexpected /api/model response: expected an object with a data array.")
-  }
-
-  const directory = discovery.location?.directory
-  const decisionsPath = directory
-    ? `${DECISIONS_PATH}?location[directory]=${encodeURIComponent(directory)}`
-    : DECISIONS_PATH
-
-  const resolved = await resolveEvalModel(discovery)
-  if (!resolved) {
-    console.error(
-      "No decision model is available. Configure one in OpenCode or set BACKSTOP_MODEL=provider/id.",
-    )
-    return 1
-  }
-
-  const model = resolved.model
-  const modelLabel = `${model.providerID}/${model.id}`
+  const config = parseDecisionConfig({
+    endpoint: process.env.BACKSTOP_ENDPOINT,
+    model: process.env.BACKSTOP_MODEL,
+    apiKey: process.env.BACKSTOP_API_KEY ?? "",
+  })
+  if (config.credential.type !== "key") throw new Error("eval:live takes the key from BACKSTOP_API_KEY.")
+  const key = config.credential.key
+  const client = createSystemOneClient({
+    endpoint: config.endpoint,
+    model: config.model,
+    apiKey: async () => key,
+  })
 
   console.log("opencode-backstop live decision eval")
-  console.log(`model:    ${modelLabel}`)
-  console.log(`endpoint: ${decisionsPath}`)
+  console.log(`model:    ${config.model}`)
+  console.log(`endpoint: ${config.endpoint}`)
   console.log("")
 
   const results: CaseResult[] = []
   for (const testCase of CASES) {
-    results.push(await runCase(testCase, model, modelLabel, decisionsPath))
+    results.push(await runCase(testCase, client, config.model))
   }
 
   printTable(results)

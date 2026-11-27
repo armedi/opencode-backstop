@@ -1,15 +1,16 @@
 import {
+  FALLBACK_GUIDANCE,
   buildDecisionRequest,
   createFallbackDecision,
   synthesizeDecision,
-  type DecisionAnswer,
-  type DecisionQuestion,
-  type DecisionTextPart,
 } from "./rubric.ts"
+import type { DecisionClient } from "./systemone.ts"
 import type {
   AnyBackstopDecision,
   BackstopCheckInput,
   BackstopDecision,
+  DecisionCredentialSource,
+  DecisionEndpointConfig,
   DecisionTelemetry,
   ModelRef,
   Phase,
@@ -17,87 +18,70 @@ import type {
 } from "./types.ts"
 
 // ---------------------------------------------------------------------------
-// Decision client
-//
-// A minimal structural view of the OpenCode client surface this plugin uses.
-// Plugin.Context satisfies it directly; keeping the interface local avoids a
-// runtime dependency on @opencode/plugin inside the decision adapter.
-// ---------------------------------------------------------------------------
-
-export interface DecisionRequestOptions {
-  readonly signal?: AbortSignal
-}
-
-export interface DecisionModelCandidate {
-  readonly providerID: string
-  readonly id: string
-  readonly type?: string
-  readonly family?: string
-  readonly enabled?: boolean
-}
-
-export interface DecisionClient {
-  readonly model: {
-    list(
-      input?: { readonly types?: ReadonlyArray<"chat" | "decision" | "image" | (string & {})> },
-      requestOptions?: DecisionRequestOptions,
-    ): Promise<{ readonly data: ReadonlyArray<DecisionModelCandidate> }>
-  }
-  readonly experimental: {
-    readonly generate: {
-      decisions(
-        input: {
-          readonly model: ModelRef
-          readonly input: ReadonlyArray<DecisionTextPart>
-          readonly questions: ReadonlyArray<DecisionQuestion>
-        },
-        requestOptions?: DecisionRequestOptions,
-      ): Promise<{
-        readonly answers: ReadonlyArray<DecisionAnswer>
-        readonly cost?: number
-        readonly tokens?: { readonly input?: number; readonly output?: number }
-      }>
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Option parsing
 // ---------------------------------------------------------------------------
 
-const MODEL_HINT = 'expected a "providerID/modelID" string or an object with "providerID" and "id".'
+function requireString(record: Record<string, unknown>, key: string, hint: string): string {
+  const value = record[key]
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`Missing "decision.${key}" option: ${hint}`)
+  }
+  return value.trim()
+}
 
-/** Parses a configured model reference in either string or object form. */
-export function parseModelRef(raw: unknown): ModelRef | undefined {
-  if (raw === undefined) return undefined
+const CREDENTIAL_HINT =
+  'set "decision.integration" to a connected OpenCode integration ID (e.g. "commandcode") or "decision.apiKey" to a key (e.g. "{env:MY_API_KEY}").'
 
-  if (typeof raw === "string") {
-    const trimmed = raw.trim()
-    const slash = trimmed.indexOf("/")
-    if (slash <= 0 || slash === trimmed.length - 1) {
-      throw new Error(`Invalid "model" option "${trimmed}": ${MODEL_HINT}`)
-    }
+function parseCredentialSource(record: Record<string, unknown>): DecisionCredentialSource {
+  const hasIntegration = record.integration !== undefined
+  const hasApiKey = record.apiKey !== undefined
 
-    const providerID = trimmed.slice(0, slash).trim()
-    const id = trimmed.slice(slash + 1).trim()
-    if (providerID.length === 0 || id.length === 0) {
-      throw new Error(`Invalid "model" option "${trimmed}": ${MODEL_HINT}`)
-    }
-
-    return { providerID, id }
+  if (hasIntegration && hasApiKey) {
+    throw new Error(`Options "decision.integration" and "decision.apiKey" are mutually exclusive: ${CREDENTIAL_HINT}`)
+  }
+  if (!hasIntegration && !hasApiKey) {
+    throw new Error(`Missing decision credential: ${CREDENTIAL_HINT}`)
   }
 
-  if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
-    const record = raw as Record<string, unknown>
-    const providerID = typeof record.providerID === "string" ? record.providerID.trim() : ""
-    const id = typeof record.id === "string" ? record.id.trim() : ""
-    if (providerID.length === 0 || id.length === 0) {
-      throw new Error(`Invalid "model" option: ${MODEL_HINT}`)
-    }
-    return { providerID, id }
+  if (hasIntegration) {
+    const integrationID = requireString(record, "integration", CREDENTIAL_HINT)
+    return { type: "integration", integrationID }
   }
 
-  throw new Error(`Invalid "model" option: ${MODEL_HINT}`)
+  if (typeof record.apiKey !== "string") {
+    throw new Error(`Invalid "decision.apiKey" option: expected a string, e.g. "{env:MY_API_KEY}".`)
+  }
+  const key = record.apiKey.trim()
+  if (key.length === 0) {
+    throw new Error(
+      'The "decision.apiKey" option is empty. If it uses {env:VAR}, that variable is unset; if it uses {file:path}, that file is empty.',
+    )
+  }
+  return { type: "key", key }
+}
+
+/** Validates the decision endpoint settings. Every setting is required; there are no defaults. */
+export function parseDecisionConfig(record: Record<string, unknown>): DecisionEndpointConfig {
+  const endpoint = requireString(
+    record,
+    "endpoint",
+    'expected the full System One decision URL, e.g. "https://api.commandcode.ai/provider/v1/systemone".',
+  )
+
+  let url: URL
+  try {
+    url = new URL(endpoint)
+  } catch {
+    throw new Error(`Invalid "decision.endpoint" option "${endpoint}": expected an absolute http(s) URL.`)
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new Error(`Invalid "decision.endpoint" option "${endpoint}": expected an absolute http(s) URL.`)
+  }
+
+  const model = requireString(record, "model", 'expected the decision model ID, e.g. "typesafe/jev".')
+  const credential = parseCredentialSource(record)
+
+  return { endpoint, model, credential }
 }
 
 /** Escapes regex metacharacters except glob wildcards `*` and `?`. */
@@ -128,32 +112,55 @@ export function matchesAnyModel(model: ModelRef, patterns: readonly string[]): b
 function parseModelPatterns(raw: unknown): readonly string[] | undefined {
   if (raw === undefined) return undefined
   if (!Array.isArray(raw)) {
-    throw new Error('Invalid "models" option: expected an array of non-empty model pattern strings.')
+    throw new Error('Invalid "activeModels" option: expected an array of non-empty model pattern strings.')
   }
 
   const patterns: string[] = []
   for (const entry of raw) {
     if (typeof entry !== "string" || entry.trim().length === 0) {
-      throw new Error('Invalid "models" option: every entry must be a non-empty string.')
+      throw new Error('Invalid "activeModels" option: every entry must be a non-empty string.')
     }
     patterns.push(entry.trim())
   }
   return patterns
 }
 
-/** Applies defaults and validates raw plugin options. */
+const RENAMED_OPTIONS: Readonly<Record<string, string>> = {
+  endpoint: "decision.endpoint",
+  model: "decision.model",
+  integration: "decision.integration",
+  apiKey: "decision.apiKey",
+  models: "activeModels",
+}
+
+/** Fails on pre-rename top-level keys so a stale config names its replacement instead of silently misbehaving. */
+function rejectRenamedOptions(record: Record<string, unknown>): void {
+  const stale = Object.keys(RENAMED_OPTIONS).filter((key) => record[key] !== undefined)
+  if (stale.length > 0) {
+    throw new Error(
+      `Renamed options: ${stale.map((key) => `"${key}" is now "${RENAMED_OPTIONS[key]}"`).join(", ")}.`,
+    )
+  }
+}
+
+/** Validates raw plugin options, applying defaults to the optional settings. */
 export function parseOptions(raw: unknown): ResolvedPluginOptions {
   const record =
     raw === undefined || raw === null || typeof raw !== "object" || Array.isArray(raw)
       ? {}
       : (raw as Record<string, unknown>)
 
-  const model = parseModelRef(record.model)
-  const models = parseModelPatterns(record.models)
+  rejectRenamedOptions(record)
+  const decisionRecord =
+    typeof record.decision === "object" && record.decision !== null && !Array.isArray(record.decision)
+      ? (record.decision as Record<string, unknown>)
+      : {}
+  const decision = parseDecisionConfig(decisionRecord)
+  const activeModels = parseModelPatterns(record.activeModels)
   const includeSubagents = typeof record.includeSubagents === "boolean" ? record.includeSubagents : false
   const skill = typeof record.skill === "boolean" ? record.skill : true
   const autoinvoke =
-    typeof record.autoinvoke === "boolean" ? record.autoinvoke : models === undefined
+    typeof record.autoinvoke === "boolean" ? record.autoinvoke : activeModels === undefined
 
   let signalThreshold = 0.5
   if (record.signalThreshold !== undefined) {
@@ -171,38 +178,7 @@ export function parseOptions(raw: unknown): ResolvedPluginOptions {
     signalThreshold = value
   }
 
-  return { model, models, includeSubagents, skill, autoinvoke, signalThreshold }
-}
-
-// ---------------------------------------------------------------------------
-// Model resolution
-// ---------------------------------------------------------------------------
-
-/** Resolves the model used for decision generation, preferring a jev-class model. */
-export async function resolveDecisionModel(
-  client: DecisionClient,
-  configured?: ModelRef,
-  signal?: AbortSignal,
-): Promise<ModelRef | undefined> {
-  if (configured) return configured
-
-  const result = await client.model.list({ types: ["decision"] }, signal ? { signal } : undefined)
-
-  const candidates = result.data.filter(
-    (candidate) =>
-      candidate.enabled !== false && (candidate.type === undefined || candidate.type === "decision"),
-  )
-
-  const preferred = candidates.find(
-    (candidate) =>
-      candidate.id.toLowerCase().startsWith("jev") ||
-      (candidate.family?.toLowerCase().startsWith("jev") ?? false),
-  )
-
-  const chosen = preferred ?? candidates[0]
-  if (!chosen) return undefined
-
-  return { providerID: chosen.providerID, id: chosen.id }
+  return { decision, activeModels, includeSubagents, skill, autoinvoke, signalThreshold }
 }
 
 // ---------------------------------------------------------------------------
@@ -220,11 +196,11 @@ export interface BackstopEvaluation {
 const asAnyDecision = (decision: BackstopDecision<Phase>): AnyBackstopDecision =>
   decision as AnyBackstopDecision
 
-/** Evaluates a backstop check, failing open when the decision model is unavailable. */
+/** Evaluates a backstop check, failing open when the decision endpoint fails. */
 export async function evaluateBackstop(
   client: DecisionClient,
   input: BackstopCheckInput,
-  options: Pick<ResolvedPluginOptions, "model" | "signalThreshold">,
+  options: { readonly model: string; readonly signalThreshold: number },
   signal?: AbortSignal,
 ): Promise<BackstopEvaluation> {
   if (signal?.aborted) {
@@ -232,32 +208,12 @@ export async function evaluateBackstop(
   }
 
   const built = buildDecisionRequest(input)
-  let modelLabel: string | null = null
 
   try {
-    const model = await resolveDecisionModel(client, options.model, signal)
-    if (!model) {
-      return {
-        decision: asAnyDecision(
-          createFallbackDecision(
-            input.phase,
-            "No decision model is currently available in OpenCode; failing open to proceed. Use your own judgment.",
-            null,
-            built.truncated,
-          ),
-        ),
-      }
-    }
-
-    modelLabel = `${model.providerID}/${model.id}`
-
-    const response = await client.experimental.generate.decisions(
-      { model, input: built.input, questions: built.questions },
-      signal ? { signal } : undefined,
-    )
+    const response = await client.decide({ input: built.input, questions: built.questions }, signal)
 
     const decision = asAnyDecision(
-      synthesizeDecision(input.phase, response.answers, modelLabel, {
+      synthesizeDecision(input.phase, response.answers, options.model, {
         signalThreshold: options.signalThreshold,
         truncated: built.truncated,
       }),
@@ -273,26 +229,12 @@ export async function evaluateBackstop(
     if (signal?.aborted) throw error
 
     const message = error instanceof Error ? error.message : String(error)
-
-    if (modelLabel === null) {
-      return {
-        decision: asAnyDecision(
-          createFallbackDecision(
-            input.phase,
-            `Failed to list decision models (${message}); failing open to proceed. Use your own judgment.`,
-            null,
-            built.truncated,
-          ),
-        ),
-      }
-    }
-
     return {
       decision: asAnyDecision(
         createFallbackDecision(
           input.phase,
-          `Decision model ${modelLabel} failed (${message}); failing open to proceed. Use your own judgment.`,
-          modelLabel,
+          `Decision model ${options.model} failed (${message}). ${FALLBACK_GUIDANCE}`,
+          options.model,
           built.truncated,
         ),
       ),

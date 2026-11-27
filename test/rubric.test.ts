@@ -144,8 +144,8 @@ describe("buildDecisionRequest", () => {
       return action.choices.map((choice) => choice.value)
     }
     expect(values("pre-done")).toEqual(["proceed", "review"])
-    expect(values("pre-edit")).toEqual(["proceed", "plan", "delegate"])
-    expect(values("stuck")).toEqual(["proceed", "plan", "delegate"])
+    expect(values("pre-edit")).toEqual(["proceed", "plan", "handoff"])
+    expect(values("stuck")).toEqual(["proceed", "plan", "handoff"])
   })
 
   test("reports no truncation for ordinary inputs", () => {
@@ -205,7 +205,7 @@ describe("synthesizeDecision", () => {
           probabilities: [
             { value: "plan", probability: 0.92 },
             { value: "proceed", probability: 0.06 },
-            { value: "delegate", probability: 0.02 },
+            { value: "handoff", probability: 0.02 },
           ],
         }),
       ],
@@ -220,7 +220,7 @@ describe("synthesizeDecision", () => {
     expect(decision.probabilities).toEqual([
       { action: "plan", probability: 0.92 },
       { action: "proceed", probability: 0.06 },
-      { action: "delegate", probability: 0.02 },
+      { action: "handoff", probability: 0.02 },
     ])
     expect(decision.reason).toBe("Recommended plan (84% confidence). No elevated risk signals.")
   })
@@ -318,7 +318,7 @@ describe("synthesizeDecision", () => {
           probabilities: [
             { value: "proceed", probability: 0.7 },
             { value: "review", probability: 1.4 },
-            { value: "delegate", probability: 0.2 },
+            { value: "handoff", probability: 0.2 },
             { value: true, probability: 0.1 },
           ],
         }),
@@ -341,7 +341,7 @@ describe("synthesizeDecision", () => {
     expect(decision).toEqual(
       createFallbackDecision(
         "pre-edit",
-        "Decision model omitted the action answer; failing open to proceed. Use your own judgment.",
+        "Decision model omitted the action answer. The check recommends nothing; choose the action yourself.",
         "m",
         true,
       ),
@@ -361,7 +361,7 @@ describe("synthesizeDecision", () => {
     expect(decision.fallback).toBe(true)
     expect(decision.confidence).toBe(0)
     expect(decision.reason).toBe(
-      "Decision model returned an error for action (rate_limited: try later); failing open to proceed. Use your own judgment.",
+      "Decision model returned an error for action (rate_limited: try later). The check recommends nothing; choose the action yourself.",
     )
   })
 
@@ -375,7 +375,7 @@ describe("synthesizeDecision", () => {
     expect(decision.fallback).toBe(true)
     expect(decision.confidence).toBe(0)
     expect(decision.reason).toBe(
-      "Decision model returned an invalid action (true) for phase pre-edit; failing open to proceed. Use your own judgment.",
+      "Decision model returned an invalid action (true) for phase pre-edit. The check recommends nothing; choose the action yourself.",
     )
   })
 
@@ -442,11 +442,8 @@ describe("formatToolResult", () => {
 
     expect(content).toEqual({
       action: "review",
-      confidence: 0.84,
       reason: "Recommended review (84% confidence). Elevated signals: verification gap (78%).",
-      signals: { verification_gap: 0.78 },
     })
-    expect("fallback" in content).toBe(false)
 
     expect(result.metadata).toEqual({
       phase: "pre-done",
@@ -465,20 +462,14 @@ describe("formatToolResult", () => {
     })
   })
 
-  test("includes fallback: true in content only for fallback decisions", () => {
+  test("gives fallback content a reason and no action, keeping the action in metadata", () => {
     const decision = createFallbackDecision("pre-edit", "model unavailable", "m")
     const result = formatToolResult(decision)
     const content = JSON.parse(result.content) as Record<string, unknown>
 
-    expect(content.fallback).toBe(true)
-    expect(content).toEqual({
-      action: "proceed",
-      confidence: 0,
-      reason: "model unavailable",
-      signals: {},
-      fallback: true,
-    })
+    expect(content).toEqual({ fallback: true, reason: "model unavailable" })
     expect(result.metadata.fallback).toBe(true)
+    expect(result.metadata.action).toBe("proceed")
     expect(result.metadata.model).toBe("m")
     expect(result.metadata.truncated).toBe(false)
     expect("cost" in result.metadata).toBe(false)

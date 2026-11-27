@@ -19,7 +19,7 @@ describe("loadBundledSkill", () => {
       "stuck",
       "pre-done",
       "oracle",
-      "routing",
+      "general",
       "fallback: true",
     ]) {
       expect(skill.content).toContain(reference)

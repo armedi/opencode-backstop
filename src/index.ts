@@ -7,6 +7,8 @@ import {
   validateCheckInput,
 } from "./rubric.ts"
 import { loadBundledSkill, toPluginSkillInfo } from "./skill.ts"
+import { createApiKeyResolver } from "./credential.ts"
+import { createSystemOneClient } from "./systemone.ts"
 
 const TOOL_NAME = "backstop_check"
 const MAX_SUBAGENT_CACHE_ENTRIES = 1024
@@ -57,6 +59,12 @@ export default Plugin.define({
   id: "backstop",
   async setup(ctx) {
     const options = parseOptions(ctx.options)
+    const decisionClient = createSystemOneClient({
+      endpoint: options.decision.endpoint,
+      model: options.decision.model,
+      apiKey: createApiKeyResolver(options.decision.credential, ctx.integration.connection),
+    })
+    const evaluationOptions = { model: options.decision.model, signalThreshold: options.signalThreshold }
     const loadedSkill = options.skill ? await loadBundledSkill() : undefined
     const bundledSkill = loadedSkill ? toPluginSkillInfo(loadedSkill, options.autoinvoke) : undefined
 
@@ -67,13 +75,18 @@ export default Plugin.define({
         editor.add({
           name: TOOL_NAME,
           description:
-            "Fast System-1 escalation gate backed by OpenCode's decision model. Evaluates raw task facts for phase 'pre-edit', 'stuck', or 'pre-done' and returns a recommended action (proceed, plan, delegate, or review) with confidence and risk signals.",
+            "Asks a cheap decision model whether this task needs a frontier model now. Returns the action to take (proceed, plan, handoff, review) and why; `fallback: true` means the check failed and recommends nothing.",
           input: BACKSTOP_CHECK_INPUT_SCHEMA,
           options: { codemode: false },
           execute: async (rawInput, context) => {
             const input = validateCheckInput(rawInput)
             await context.progress({ status: `evaluating ${input.phase}` })
-            const { decision, telemetry } = await evaluateBackstop(ctx, input, options, context.signal)
+            const { decision, telemetry } = await evaluateBackstop(
+              decisionClient,
+              input,
+              evaluationOptions,
+              context.signal,
+            )
             return formatToolResult(decision, telemetry)
           },
         })
@@ -90,8 +103,8 @@ export default Plugin.define({
       )
     }
 
-    if (options.models !== undefined) {
-      const modelPatterns = options.models
+    if (options.activeModels !== undefined) {
+      const modelPatterns = options.activeModels
       const subagentCache = new Map<string, boolean>()
 
       const isSubagentSession = async (sessionID: Parameters<typeof ctx.session.get>[0]["sessionID"]): Promise<boolean> => {
@@ -154,8 +167,16 @@ export {
   evaluateBackstop,
   matchesAnyModel,
   matchesModelPattern,
-  parseModelRef,
+  parseDecisionConfig,
   parseOptions,
-  resolveDecisionModel,
 } from "./decision.ts"
+export {
+  createSystemOneClient,
+  decodeSystemOneResponse,
+  encodeSystemOneBody,
+  type DecisionClient,
+  type DecisionRequest,
+  type DecisionResult,
+} from "./systemone.ts"
 export { loadBundledSkill, parseSkillMarkdown, toPluginSkillInfo } from "./skill.ts"
+export { createApiKeyResolver, type ApiKeyResolver, type IntegrationConnections } from "./credential.ts"

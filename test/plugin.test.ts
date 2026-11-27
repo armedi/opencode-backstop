@@ -1,9 +1,34 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 
 import { Plugin } from "@opencode/plugin"
 
 import plugin from "../src/index.ts"
-import type { DecisionAnswer } from "../src/rubric.ts"
+
+const DECISION_OPTIONS = {
+  endpoint: "https://decisions.example.test/v1/systemone",
+  model: "typesafe/jev",
+  integration: "commandcode",
+}
+
+const DEFAULT_RESPONSE = {
+  model: "typesafe/jev",
+  answers: {
+    action: {
+      type: "choice",
+      choice: "review",
+      probabilities: { review: 0.7, proceed: 0.3 },
+      confidence: 0.7,
+    },
+    verification_gap: { type: "noul", noul: 0.62 },
+  },
+  usage: { input_tokens: 80, output_tokens: 16, cost: 0.005 },
+}
+
+const originalFetch = globalThis.fetch
+
+afterEach(() => {
+  globalThis.fetch = originalFetch
+})
 
 interface RegisteredTool {
   readonly name: string
@@ -44,10 +69,12 @@ interface FakeSessionContextEvent {
 }
 
 interface HarnessOptions {
-  readonly pluginOptions?: unknown
-  readonly answers?: readonly DecisionAnswer[]
-  readonly cost?: number
-  readonly tokens?: { readonly input?: number; readonly output?: number }
+  readonly pluginOptions?: Record<string, unknown>
+  /** Overrides merged into `options.decision`. */
+  readonly decisionOptions?: Record<string, unknown>
+  readonly response?: unknown
+  /** Credential returned for the commandcode integration; `null` means no active connection. */
+  readonly integrationKey?: string | null
   readonly existingSkill?: RegisteredSkill
   readonly sessions?: Readonly<Record<string, { readonly parentID?: string }>>
 }
@@ -56,9 +83,9 @@ function createHarness(options: HarnessOptions = {}) {
   const addedTools: RegisteredTool[] = []
   const addedSkills: RegisteredSkill[] = []
   const progressCalls: Array<Record<string, unknown>> = []
-  const decisionCalls: Array<{ readonly input: any; readonly requestOptions: any }> = []
-  const listCalls: unknown[] = []
+  const decisionCalls: Array<{ readonly url: string; readonly headers: unknown; readonly body: any }> = []
   const sessionGetCalls: string[] = []
+  const integrationCalls: string[] = []
   const contextHooks: Array<(event: FakeSessionContextEvent) => Promise<void> | void> = []
   const disposed: string[] = []
 
@@ -90,7 +117,7 @@ function createHarness(options: HarnessOptions = {}) {
   }
 
   const ctx = {
-    options: options.pluginOptions ?? {},
+    options: { decision: { ...DECISION_OPTIONS, ...options.decisionOptions }, ...options.pluginOptions },
     tool: {
       transform: async (callback: (editor: typeof toolEditor) => void) => {
         toolTransformCalls++
@@ -113,19 +140,15 @@ function createHarness(options: HarnessOptions = {}) {
         }
       },
     },
-    model: {
-      list: async (...args: unknown[]) => {
-        listCalls.push(args)
-        return {
-          data: [
-            {
-              providerID: "opencode",
-              id: "jev-1.13-free",
-              type: "decision",
-              enabled: true,
-            },
-          ],
-        }
+    integration: {
+      connection: {
+        active: async (integrationID: string) => {
+          integrationCalls.push(integrationID)
+          return options.integrationKey === null
+            ? undefined
+            : { type: "credential", id: "cred_test", label: "CommandCode", method: "key" }
+        },
+        resolve: async () => ({ type: "key", key: options.integrationKey ?? "sk-plugin-test" }),
       },
     },
     session: {
@@ -148,31 +171,14 @@ function createHarness(options: HarnessOptions = {}) {
         }
       },
     },
-    experimental: {
-      generate: {
-        decisions: async (input: any, requestOptions: any) => {
-          decisionCalls.push({ input, requestOptions })
-          return {
-            answers: options.answers ?? [
-              {
-                type: "choice",
-                name: "action",
-                choice: "review",
-                probabilities: [
-                  { value: "review", probability: 0.7 },
-                  { value: "proceed", probability: 0.3 },
-                ],
-                confidence: 0.7,
-              } satisfies DecisionAnswer,
-              { type: "predicate", name: "verification_gap", probability: 0.62 },
-            ],
-            cost: "cost" in options ? options.cost : 0.005,
-            tokens: "tokens" in options ? options.tokens : { input: 80, output: 16 },
-          }
-        },
-      },
-    },
   }
+
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    decisionCalls.push({ url, headers: init.headers, body: JSON.parse(String(init.body)) })
+    return new Response(JSON.stringify("response" in options ? options.response : DEFAULT_RESPONSE), {
+      status: 200,
+    })
+  }) as typeof fetch
 
   return {
     ctx: ctx as unknown as Plugin.Context,
@@ -180,8 +186,8 @@ function createHarness(options: HarnessOptions = {}) {
     addedSkills,
     progressCalls,
     decisionCalls,
-    listCalls,
     sessionGetCalls,
+    integrationCalls,
     contextHooks,
     disposed,
     existingSkill: options.existingSkill,
@@ -224,7 +230,7 @@ describe("backstop plugin", () => {
 
     const tool = onlyTool(harness)
     expect(tool.name).toBe("backstop_check")
-    expect(tool.description).toContain("System-1 escalation gate")
+    expect(tool.description).toContain("recommends nothing")
     expect(tool.options).toEqual({ codemode: false })
     expect(tool.input).toBeDefined()
 
@@ -252,26 +258,25 @@ describe("backstop plugin", () => {
     )
 
     expect(harness.progressCalls).toEqual([{ status: "evaluating pre-done" }])
+    expect(harness.integrationCalls).toEqual(["commandcode"])
     expect(harness.decisionCalls).toHaveLength(1)
-    expect(harness.decisionCalls[0]?.input.model).toEqual({
-      providerID: "opencode",
-      id: "jev-1.13-free",
+    expect(harness.decisionCalls[0]).toMatchObject({
+      url: DECISION_OPTIONS.endpoint,
+      headers: { authorization: "Bearer sk-plugin-test" },
+      body: { model: "typesafe/jev" },
     })
 
     const content = JSON.parse(result.content ?? "") as Record<string, unknown>
     expect(content).toEqual({
       action: "review",
-      confidence: 0.7,
       reason: "Recommended review (70% confidence). Elevated signals: verification gap (62%).",
-      signals: { verification_gap: 0.62 },
     })
-    expect("fallback" in content).toBe(false)
 
     expect(result.metadata).toMatchObject({
       phase: "pre-done",
       action: "review",
       confidence: 0.7,
-      model: "opencode/jev-1.13-free",
+      model: "typesafe/jev",
       fallback: false,
       truncated: false,
       signals: { verification_gap: 0.62 },
@@ -297,7 +302,7 @@ describe("backstop plugin", () => {
   })
 
   test("keeps telemetry out of metadata when the model reports none", async () => {
-    const harness = createHarness({ cost: undefined, tokens: undefined })
+    const harness = createHarness({ response: { ...DEFAULT_RESPONSE, usage: undefined } })
     await plugin.setup(harness.ctx)
     const tool = onlyTool(harness)
 
@@ -309,6 +314,44 @@ describe("backstop plugin", () => {
     expect(result.metadata).toBeDefined()
     expect("cost" in (result.metadata ?? {})).toBe(false)
     expect("tokens" in (result.metadata ?? {})).toBe(false)
+  })
+
+  test("fails setup when the decision endpoint is not fully configured", async () => {
+    for (const key of ["endpoint", "model"]) {
+      const harness = createHarness({ decisionOptions: { [key]: undefined } })
+      await expect(plugin.setup(harness.ctx)).rejects.toThrow(`Missing "decision.${key}"`)
+      expect(harness.toolTransformCalls).toBe(0)
+    }
+
+    const harness = createHarness({ decisionOptions: { integration: undefined } })
+    await expect(plugin.setup(harness.ctx)).rejects.toThrow(/Missing decision credential/)
+  })
+
+  test("sends a configured apiKey without consulting integrations", async () => {
+    const harness = createHarness({ decisionOptions: { integration: undefined, apiKey: "sk-from-env" } })
+    await plugin.setup(harness.ctx)
+
+    await onlyTool(harness).execute(
+      { phase: "pre-edit", request: "add a flag", evidence: "one file" },
+      harness.createToolContext(),
+    )
+
+    expect(harness.integrationCalls).toHaveLength(0)
+    expect(harness.decisionCalls[0]?.headers).toMatchObject({ authorization: "Bearer sk-from-env" })
+  })
+
+  test("fails open without calling the endpoint when the integration is not connected", async () => {
+    const harness = createHarness({ integrationKey: null })
+    await plugin.setup(harness.ctx)
+
+    const result = await onlyTool(harness).execute(
+      { phase: "pre-edit", request: "add a flag", evidence: "one file" },
+      harness.createToolContext(),
+    )
+
+    expect(harness.decisionCalls).toHaveLength(0)
+    expect(JSON.parse(result.content ?? "")).toEqual({ fallback: true, reason: expect.any(String) })
+    expect(JSON.parse(result.content ?? "").reason).toContain('integration "commandcode" has no active connection')
   })
 
   test("skips the skill transform when skill is disabled", async () => {
@@ -356,7 +399,7 @@ describe("backstop plugin", () => {
 
   test("model-scoped mode gates backstop_check and auto-injects the skill only for matching top-level sessions", async () => {
     const harness = createHarness({
-      pluginOptions: { models: ["*deepseek*"] },
+      pluginOptions: { activeModels: ["*deepseek*"] },
       sessions: {
         ses_top: {},
         ses_child: { parentID: "ses_top" },
@@ -431,7 +474,7 @@ describe("backstop plugin", () => {
 
   test("skips duplicate injection when the skill is already present in messages", async () => {
     const harness = createHarness({
-      pluginOptions: { models: ["*deepseek*"], includeSubagents: true },
+      pluginOptions: { activeModels: ["*deepseek*"], includeSubagents: true },
     })
     await plugin.setup(harness.ctx)
     const hook = harness.contextHooks[0]!
@@ -453,7 +496,7 @@ describe("backstop plugin", () => {
 
   test("includeSubagents activates backstop in child sessions and skill: false skips injection", async () => {
     const harness = createHarness({
-      pluginOptions: { models: ["*deepseek*"], includeSubagents: true, skill: false },
+      pluginOptions: { activeModels: ["*deepseek*"], includeSubagents: true, skill: false },
       sessions: { ses_child: { parentID: "ses_top" } },
     })
     await plugin.setup(harness.ctx)

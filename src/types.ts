@@ -2,8 +2,8 @@
 export const PHASES = ["pre-edit", "stuck", "pre-done"] as const
 export type Phase = (typeof PHASES)[number]
 
-export type PreEditAction = "proceed" | "plan" | "delegate"
-export type StuckAction = "proceed" | "plan" | "delegate"
+export type PreEditAction = "proceed" | "plan" | "handoff"
+export type StuckAction = "proceed" | "plan" | "handoff"
 export type PreDoneAction = "proceed" | "review"
 
 /** Maps each phase to the set of actions it permits. */
@@ -59,20 +59,46 @@ export type AnyBackstopDecision = {
   [P in Phase]: BackstopDecision<P>
 }[Phase]
 
+/** User-facing settings for the System One decision model. */
+export interface DecisionModelOptions {
+  /** Full System One decision URL, e.g. `https://api.commandcode.ai/provider/v1/systemone`. */
+  readonly endpoint: string
+  /** Decision model ID sent to the endpoint, e.g. `typesafe/jev`. */
+  readonly model: string
+  /** Connected OpenCode integration whose credential is reused, e.g. `commandcode`. Exclusive with `apiKey`. */
+  readonly integration?: string
+  /** API key, usually written as `{env:VAR}` or `{file:path}`. Exclusive with `integration`. */
+  readonly apiKey?: string
+}
+
 /** User-facing plugin configuration. */
 export interface BackstopPluginOptions {
-  readonly model?: string | ModelRef
-  readonly models?: readonly string[]
+  /** The decision model that `backstop_check` consults. */
+  readonly decision: DecisionModelOptions
+  /** Session (chat) model patterns that backstop is active for; all models when omitted. */
+  readonly activeModels?: readonly string[]
   readonly includeSubagents?: boolean
   readonly skill?: boolean
   readonly autoinvoke?: boolean
   readonly signalThreshold?: number
 }
 
+/** Where the decision endpoint's API key comes from. */
+export type DecisionCredentialSource =
+  | { readonly type: "key"; readonly key: string }
+  | { readonly type: "integration"; readonly integrationID: string }
+
+/** Connection settings for a System One decision endpoint. */
+export interface DecisionEndpointConfig {
+  readonly endpoint: string
+  readonly model: string
+  readonly credential: DecisionCredentialSource
+}
+
 /** Plugin options after defaults have been applied. */
 export interface ResolvedPluginOptions {
-  readonly model?: ModelRef
-  readonly models?: readonly string[]
+  readonly decision: DecisionEndpointConfig
+  readonly activeModels?: readonly string[]
   readonly includeSubagents: boolean
   readonly skill: boolean
   readonly autoinvoke: boolean

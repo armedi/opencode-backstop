@@ -1,28 +1,21 @@
 ---
 name: backstop
-description: "Voluntary System-1 escalation loop using backstop_check before non-trivial edits, when stuck, or before wrapping up, escalating to oracle or frontier general per routing."
+description: "Escalation checkpoints: call backstop_check before non-trivial edits, when stuck, and before declaring done."
 ---
 
-# Skill: backstop
+At each checkpoint, call `backstop_check`:
 
-Run fast solo by default and call `backstop_check` at judgment points so a cheap decision model flags when frontier `oracle` (read-only) or frontier `general` (execution) is worth waking up. Consult the `routing` skill whenever escalating to select the frontier model.
+1. **Pre-edit** (`phase: "pre-edit"`). Skip only typo or docs fixes under ~20 lines with no behavior or API change. Evidence: the files you will change, their callers, the invariants at risk, your proposed approach.
+   - `plan`: get a plan from `oracle`, then implement it yourself.
+   - `handoff`: hand implementation and verification to `general`; skip pre-done.
+2. **Stuck** (`phase: "stuck"`), after two failed attempts or an unexpected failure or contradiction. Evidence: attempt count, approaches tried, exact errors, ruled-out hypotheses.
+   - `proceed` a second time in the same task: treat it as `plan`.
+   - `plan`: get a root-cause diagnosis and fix from `oracle`, then apply it yourself.
+   - `handoff`: give `general` the failure evidence to finish; skip pre-done.
+3. **Pre-done** (`phase: "pre-done"`), once your own edits pass local verification. Evidence: files changed, a `git diff --stat`-sized summary, exact verification commands and output.
+   - `review`: send `oracle` the full `git diff` and verification output. Done when every finding is fixed or rebutted with a reason and verification is re-run; then finish without another check.
 
-On `fallback: true`, use your own judgment; the circuit breaker still applies.
+## Rules
 
-1. **Explore first.** Inspect the relevant files, callers, and git context yourself before editing or escalating so every `backstop_check` call and handoff carries grounded facts.
-
-2. **Pre-edit check.** Skip only for obvious single-file typos or docs tweaks under ~20 lines with no behavior or API change; for all other edits, call `backstop_check` with `phase: "pre-edit"`, the `request`, and concise `evidence` (inspected files, scope, invariants, proposed approach). Follow `action`:
-   - `proceed`: implement and verify directly.
-   - `plan`: invoke read-only `oracle` (frontier model per `routing`) with the request and inspected facts to produce a concrete plan, then implement it yourself.
-   - `delegate`: invoke `general` (frontier model per `routing`) with the request and inspected facts to implement and verify the change.
-
-3. **Stuck check.** After two failed attempts or an unexpected failure/contradiction, call `backstop_check` with `phase: "stuck"`, the `request`, and `evidence` (attempt count, approaches tried, exact errors, ruled-out hypotheses). Follow `action`:
-   - `proceed`: apply the clear localized next fix. If a second `stuck` check in the same task returns `proceed`, treat it as `plan`.
-   - `plan`: invoke `oracle` to diagnose the root cause and prescribe a concrete fix.
-   - `delegate`: hand off to frontier `general` with the failure evidence to finish.
-
-4. **Pre-done check.** After your own edits pass local verification (skip when `delegate` already implemented the change), call `backstop_check` with `phase: "pre-done"`, the `request`, and `evidence` (a concise `git diff` summary—not a raw giant diff—files changed, and exact verification commands/output). Follow `action`:
-   - `proceed`: present your verified result.
-   - `review`: send the actual `git diff` and verification output to `oracle` and address its valid findings before finishing.
-
-5. **Circuit breaker.** Cap frontier consults at one `plan` round and one `review` round per task. If a failure remains unresolved after that, escalate once to `delegate` or report the concrete blocker to the user.
+- **Circuit breaker.** One `plan` round and one `review` round per task. Once a round is spent, its next trigger becomes one `handoff`; if that fails too, report the concrete blocker to the user.
+- **Fallback.** An action you choose after `fallback: true` spends rounds like the check's own.
