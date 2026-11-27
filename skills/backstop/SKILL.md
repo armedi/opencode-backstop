@@ -12,10 +12,11 @@ At each checkpoint, call `backstop_check`:
    - `proceed` a second time in the same task: treat it as `plan`.
    - `plan`: get a root-cause diagnosis and fix from `oracle`, then apply it yourself.
    - `handoff`: give `general` the failure evidence to finish; skip pre-done.
-3. **Pre-done** (`phase: "pre-done"`), once your own edits pass local verification. Evidence: files changed, a `git diff --stat`-sized summary, exact verification commands and output.
-   - `review`: send `oracle` the full `git diff` and verification output. Done when every finding is fixed or rebutted with a reason and verification is re-run; then finish without another check.
+3. **Pre-done** (`phase: "pre-done"`), once your own edits pass local verification. Evidence: the task's commit range, a `git diff --stat`-sized summary, exact verification commands and output.
+   - `review`: send `oracle` the full `git log -p` of the task's commits and the verification output. Done when every finding is fixed or rebutted with a reason and verification is re-run; then finish without another check.
 
 ## Rules
 
+- **Commits.** Commit each locally verified step. The message body is the design rationale, rejected alternatives included, that a cold reviewer needs. Pass this rule on in every `handoff`.
 - **Circuit breaker.** One `plan` round and one `review` round per task. Once a round is spent, its next trigger becomes one `handoff`; if that fails too, report the concrete blocker to the user.
 - **Fallback.** An action you choose after `fallback: true` spends rounds like the check's own.
