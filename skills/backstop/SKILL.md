@@ -3,6 +3,8 @@ name: backstop
 description: "Escalation checkpoints: call backstop_check before non-trivial edits, when stuck, and before declaring done."
 ---
 
+Load the `routing` skill before any backstop subagent dispatch.
+
 At each checkpoint, call `backstop_check`:
 
 1. **Pre-edit** (`phase: "pre-edit"`). Skip only typo or docs fixes under ~20 lines with no behavior or API change. Evidence: the files you will change, their callers, the invariants at risk, your proposed approach.
