@@ -31,12 +31,12 @@ Reuse a provider you already connected with `/connect` by naming its integration
         "decision": {
           "endpoint": "https://api.commandcode.ai/provider/v1/systemone",
           "model": "typesafe/jev",
-          "integration": "commandcode"
+          "integration": "commandcode",
         },
-        "activeModels": ["*deepseek*"]
-      }
-    }
-  ]
+        "activeModels": ["*deepseek*"],
+      },
+    },
+  ],
 }
 ```
 
@@ -62,17 +62,25 @@ ship. Define it as a read-only subagent pinned to a frontier model:
 {
   "agents": {
     "oracle": {
-      "description": "Read-only frontier advisor for planning, root-cause diagnosis, and diff review.",
+      "description": "Read-only frontier advisor for planning, root-cause diagnosis, diff review, and independent second opinions. Select a frontier model per routing at dispatch.",
       "mode": "subagent",
-      "model": "<frontier providerID/modelID>",
+      "model": "claude-agent/opus#high",
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
         { "action": "read", "resource": "*", "effect": "allow" },
         { "action": "glob", "resource": "*", "effect": "allow" },
-        { "action": "grep", "resource": "*", "effect": "allow" }
-      ]
-    }
-  }
+        { "action": "grep", "resource": "*", "effect": "allow" },
+        { "action": "webfetch", "resource": "*", "effect": "allow" },
+        { "action": "websearch", "resource": "*", "effect": "allow" },
+        { "action": "skill", "resource": "*", "effect": "allow" },
+        { "action": "external_directory", "resource": "*", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "allow" },
+        { "action": "read", "resource": "*.env", "effect": "ask" },
+        { "action": "read", "resource": "*.env.*", "effect": "ask" },
+        { "action": "read", "resource": "*.env.example", "effect": "allow" },
+      ],
+    },
+  },
 }
 ```
 
@@ -81,17 +89,17 @@ model (pin `agents.general.model`, or have your own model-selection guidance pic
 
 ## Options
 
-| Option             | Type                 | Default                    | Description                                                                                                                                                                                    |
-| ------------------ | -------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `decision.endpoint` | `string`            | **required**               | Full URL of a System One decision endpoint, including its path (e.g. `https://opencode.ai/inference/systemone/v1/systemone`). Must be an absolute `http(s)` URL.                              |
-| `decision.model`   | `string`             | **required**               | Decision model ID sent as the request's `model` field (e.g. `typesafe/jev`); IDs differ per provider.                                                                                                                |
-| `decision.integration` | `string`         | one of these two required | ID of a connected OpenCode integration (e.g. `commandcode`) whose key or OAuth token is sent as `Authorization: Bearer <key>`. Resolved on every check, so reconnecting takes effect without a reload. |
-| `decision.apiKey`  | `string`             | one of these two required | The key itself, normally written as `"{env:VAR}"` or `"{file:path}"`. OpenCode substitutes an unset variable with `""`, which fails setup.                                                    |
-| `activeModels`     | `string[]`           | all models                 | Session (chat) models backstop runs for, as glob patterns (e.g. `"*deepseek*"`, `"commandcode/deepseek/*"`) or exact `"providerID/modelID"` / `"modelID"` strings (case-insensitive). When set, `session.hook("context")` exposes `backstop_check` and auto-injects the `backstop` skill into `event.system` **only** for matching sessions, stripping `backstop_check` from all other models. |
-| `includeSubagents` | `boolean`            | `false`                    | When `activeModels` is set, whether child subagent sessions (`parentID` present) also activate backstop. Keeping this `false` prevents `explore`/`general` subagents on DeepSeek from self-escalating. |
-| `skill`            | `boolean`            | `true`                     | Register (and, when `activeModels` is set, auto-inject) the bundled `backstop` skill. Set to `false` to keep only the tool.                                                                          |
-| `autoinvoke`       | `boolean`            | `false` with `activeModels`, else `true` | Controls the registered skill's global `autoinvoke` flag. Defaults to `false` when `activeModels` is set so non-matching models pay zero context load while matching sessions get auto-injected via hook. |
-| `signalThreshold`  | `number` in `(0, 1]` | `0.5`                      | Minimum predicate probability for a signal to be reported as elevated in the decision `reason`. It does not change the chosen action.                                                          |
+| Option                 | Type                 | Default                                  | Description                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------- | -------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `decision.endpoint`    | `string`             | **required**                             | Full URL of a System One decision endpoint, including its path (e.g. `https://opencode.ai/inference/systemone/v1/systemone`). Must be an absolute `http(s)` URL.                                                                                                                                                                                                                               |
+| `decision.model`       | `string`             | **required**                             | Decision model ID sent as the request's `model` field (e.g. `typesafe/jev`); IDs differ per provider.                                                                                                                                                                                                                                                                                          |
+| `decision.integration` | `string`             | one of these two required                | ID of a connected OpenCode integration (e.g. `commandcode`) whose key or OAuth token is sent as `Authorization: Bearer <key>`. Resolved on every check, so reconnecting takes effect without a reload.                                                                                                                                                                                         |
+| `decision.apiKey`      | `string`             | one of these two required                | The key itself, normally written as `"{env:VAR}"` or `"{file:path}"`. OpenCode substitutes an unset variable with `""`, which fails setup.                                                                                                                                                                                                                                                     |
+| `activeModels`         | `string[]`           | all models                               | Session (chat) models backstop runs for, as glob patterns (e.g. `"*deepseek*"`, `"commandcode/deepseek/*"`) or exact `"providerID/modelID"` / `"modelID"` strings (case-insensitive). When set, `session.hook("context")` exposes `backstop_check` and auto-injects the `backstop` skill into `event.system` **only** for matching sessions, stripping `backstop_check` from all other models. |
+| `includeSubagents`     | `boolean`            | `false`                                  | When `activeModels` is set, whether child subagent sessions (`parentID` present) also activate backstop. Keeping this `false` prevents `explore`/`general` subagents on DeepSeek from self-escalating.                                                                                                                                                                                         |
+| `skill`                | `boolean`            | `true`                                   | Register (and, when `activeModels` is set, auto-inject) the bundled `backstop` skill. Set to `false` to keep only the tool.                                                                                                                                                                                                                                                                    |
+| `autoinvoke`           | `boolean`            | `false` with `activeModels`, else `true` | Controls the registered skill's global `autoinvoke` flag. Defaults to `false` when `activeModels` is set so non-matching models pay zero context load while matching sessions get auto-injected via hook.                                                                                                                                                                                      |
+| `signalThreshold`      | `number` in `(0, 1]` | `0.5`                                    | Minimum predicate probability for a signal to be reported as elevated in the decision `reason`. It does not change the chosen action.                                                                                                                                                                                                                                                          |
 
 Invalid options fail plugin setup with a clear error (for example a missing `decision.endpoint`, both
 or neither of `decision.integration` and `decision.apiKey`, an empty `decision.apiKey`, or
@@ -102,11 +110,11 @@ or neither of `decision.integration` and `decision.apiKey`, an empty `decision.a
 
 ### Input
 
-| Field      | Type                                | Required | Description                                             |
-| ---------- | ----------------------------------- | -------- | ------------------------------------------------------- |
+| Field      | Type                                  | Required | Description                                             |
+| ---------- | ------------------------------------- | -------- | ------------------------------------------------------- |
 | `phase`    | `"pre-edit" \| "stuck" \| "pre-done"` | yes      | The judgment point in the session.                      |
-| `request`  | `string` (non-empty)                | yes      | What the agent is trying to do, stated as plain facts.  |
-| `evidence` | `string` (non-empty)                | yes      | Inspected files, scope, attempts, errors, verification. |
+| `request`  | `string` (non-empty)                  | yes      | What the agent is trying to do, stated as plain facts.  |
+| `evidence` | `string` (non-empty)                  | yes      | Inspected files, scope, attempts, errors, verification. |
 
 Input is truncated before it reaches the decision model:
 
@@ -119,11 +127,11 @@ flagged with `truncated: true` in the tool metadata.
 
 ### Phase to action
 
-| Phase      | Possible actions                    |
-| ---------- | ----------------------------------- |
-| `pre-edit` | `proceed` \| `plan` \| `handoff`   |
-| `stuck`    | `proceed` \| `plan` \| `handoff`   |
-| `pre-done` | `proceed` \| `review`               |
+| Phase      | Possible actions                 |
+| ---------- | -------------------------------- |
+| `pre-edit` | `proceed` \| `plan` \| `handoff` |
+| `stuck`    | `proceed` \| `plan` \| `handoff` |
+| `pre-done` | `proceed` \| `review`            |
 
 - `proceed` — the cheap model can continue solo.
 - `plan` — get a concrete plan from a frontier read-only oracle first.
@@ -141,11 +149,11 @@ The tool returns compact JSON for the agent:
 }
 ```
 
-| Field      | Description                                                                                 |
-| ---------- | ------------------------------------------------------------------------------------------- |
-| `action`   | The recommended action for the phase. Absent when the check failed.                         |
-| `reason`   | The confidence and any elevated risk signals, or why the check failed.                      |
-| `fallback` | Present and `true` **only** when the check failed; the result then recommends nothing.      |
+| Field      | Description                                                                            |
+| ---------- | -------------------------------------------------------------------------------------- |
+| `action`   | The recommended action for the phase. Absent when the check failed.                    |
+| `reason`   | The confidence and any elevated risk signals, or why the check failed.                 |
+| `fallback` | Present and `true` **only** when the check failed; the result then recommends nothing. |
 
 Tool metadata carries the numbers for telemetry: `phase`, `action`, `confidence`, `model`,
 `fallback`, `truncated`, phase-specific `signals` (design/invariant/execution risk; flawed
@@ -206,11 +214,11 @@ Add the local checkout to a throwaway project's `opencode.jsonc`:
         "decision": {
           "endpoint": "https://api.commandcode.ai/provider/v1/systemone",
           "model": "typesafe/jev",
-          "integration": "commandcode"
-        }
-      }
-    }
-  ]
+          "integration": "commandcode",
+        },
+      },
+    },
+  ],
 }
 ```
 
