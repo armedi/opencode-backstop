@@ -3,7 +3,7 @@ name: backstop
 description: "Escalation checkpoints: call backstop_check before non-trivial edits, when stuck, and before declaring done."
 ---
 
-Load the `routing` skill before any backstop subagent dispatch. In an ACP agent, use OpenCode's MCP namespace (`opencode`) for `backstop_check` and `subagent`; use the qualified names your harness shows, such as `mcp__opencode__backstop_check`. Route `oracle` and `general` through OpenCode so your configured models and agents apply.
+Load the `routing` skill before any backstop subagent dispatch, then dispatch `oracle` and `general` with OpenCode's `subagent` tool so your configured models and agents apply; it reports back when the child goes idle. In an ACP agent, `backstop_check` and `subagent` live in OpenCode's `opencode` MCP namespace under the qualified names your harness shows, and may load only on search: search for `subagent` by name until it is in your tool list.
 
 At each checkpoint, call `backstop_check`:
 
