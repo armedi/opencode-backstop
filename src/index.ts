@@ -9,6 +9,8 @@ import {
 import { loadBundledSkill, toPluginSkillInfo } from "./skill.ts"
 import { createApiKeyResolver } from "./credential.ts"
 import { createSystemOneClient } from "./systemone.ts"
+import { BackstopRpc } from "./rpc.ts"
+import type { ModelRef } from "./types.ts"
 
 const TOOL_NAME = "backstop_check"
 const MAX_SUBAGENT_CACHE_ENTRIES = 1024
@@ -69,6 +71,10 @@ export default Plugin.define({
     const bundledSkill = loadedSkill ? toPluginSkillInfo(loadedSkill, options.autoinvoke) : undefined
 
     const registrations: Array<{ dispose(): Promise<void> }> = []
+    const modelPatterns = options.activeModels
+    const matchesModel = (model: ModelRef | undefined) =>
+      modelPatterns === undefined || (model !== undefined && matchesAnyModel(model, modelPatterns))
+    const excludeSubagents = modelPatterns !== undefined && !options.includeSubagents
 
     registrations.push(
       await ctx.tool.transform((editor) => {
@@ -104,7 +110,6 @@ export default Plugin.define({
     }
 
     if (options.activeModels !== undefined) {
-      const modelPatterns = options.activeModels
       const subagentCache = new Map<string, boolean>()
 
       const isSubagentSession = async (sessionID: Parameters<typeof ctx.session.get>[0]["sessionID"]): Promise<boolean> => {
@@ -127,9 +132,9 @@ export default Plugin.define({
 
       registrations.push(
         await ctx.session.hook("context", async (event) => {
-          const modelMatches = matchesAnyModel(event.model, modelPatterns)
+          const modelMatches = matchesModel(event.model)
           const active =
-            modelMatches && (options.includeSubagents || !(await isSubagentSession(event.sessionID)))
+            modelMatches && (!excludeSubagents || !(await isSubagentSession(event.sessionID)))
 
           if (!active) {
             delete event.tools[TOOL_NAME]
@@ -144,6 +149,22 @@ export default Plugin.define({
           }
         }),
       )
+    }
+
+    if (typeof ctx.rpc?.register === "function") {
+      registrations.push(await ctx.rpc.register(BackstopRpc, {
+        async acpSession(raw) {
+          const { sessionID } = raw as Parameters<typeof ctx.session.get>[0]
+          const session = await ctx.session.get({ sessionID }).catch(() => undefined)
+          if (!session || !matchesModel(session.model) || (excludeSubagents && session.parentID !== undefined)) {
+            return { active: false }
+          }
+          const skill = loadedSkill && (modelPatterns !== undefined || options.autoinvoke)
+            ? loadedSkill.content
+            : undefined
+          return { active: true, ...(skill ? { skill } : {}) }
+        },
+      }))
     }
 
     return async () => {

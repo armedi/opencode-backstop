@@ -4,7 +4,8 @@
   "description": "OpenCode plugin providing the backstop_check System-1 escalation tool and bundled backstop skill.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./rpc": "./src/rpc.ts"
   },
   "files": [
     "src",

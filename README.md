@@ -106,6 +106,15 @@ or neither of `decision.integration` and `decision.apiKey`, an empty `decision.a
 `signalThreshold` outside `(0, 1]`). The pre-rename top-level keys (`endpoint`, `model`,
 `integration`, `apiKey`, `models`) fail with a message naming their replacement.
 
+### Codex through OpenCode ACP
+
+Use a compatible `opencode-acp-provider` with its MCP bridge enabled (stdio for Codex). ACP sessions
+use the same activation settings as native OpenCode sessions. For example, use
+`"activeModels": ["acp-codex/*"]` for all Codex models, or use the exact OpenCode `providerID/modelID`
+for one. If a configured list does not match, the ACP session gets neither the tool nor the bundled
+skill. The bridge calls this plugin's existing `backstop_check` with its configured decision model
+and OpenCode credentials.
+
 ## `backstop_check` tool
 
 ### Input
