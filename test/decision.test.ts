@@ -55,7 +55,7 @@ function createClient(options: {
           actionAnswer("proceed", 0.8, [
             { value: "proceed", probability: 0.8 },
             { value: "plan", probability: 0.15 },
-            { value: "handoff", probability: 0.05 },
+            { value: "escalate", probability: 0.05 },
           ]),
         ],
         ...(options.cost !== undefined ? { cost: options.cost } : {}),
@@ -209,7 +209,7 @@ describe("evaluateBackstop", () => {
         actionAnswer("plan", 0.86, [
           { value: "plan", probability: 0.86 },
           { value: "proceed", probability: 0.1 },
-          { value: "handoff", probability: 0.04 },
+          { value: "escalate", probability: 0.04 },
         ]),
         { type: "predicate", name: "design_risk", probability: 0.72 },
         { type: "predicate", name: "invariant_risk", probability: 0.21 },

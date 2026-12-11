@@ -2,12 +2,12 @@
 
 A single OpenCode V2 server plugin that bundles:
 
-- **`backstop_check`** — a System-1 escalation gate backed by a decision model you configure, called
+- **`backstop_check`** — a System-1 decision gate backed by a decision model you configure, called
   over the System One HTTP protocol (for example `typesafe/jev` on CommandCode or `jev-1.13-free` on OpenCode Zen). It asks a fast,
   cheap decision model how much frontier-model involvement a task actually needs.
 - **`backstop` skill** — a voluntary loop that tells the agent when to call `backstop_check`, and
-  how to escalate to a frontier read-only `oracle` or a frontier `general` agent when the decision
-  says so.
+  how to consult a frontier read-only `oracle` or escalate to a frontier `general` agent when the
+  decision says so.
 
 The point is to keep routine work fast while making expensive frontier involvement a deliberate,
 evidence-based decision instead of a default.
@@ -55,8 +55,8 @@ the config file.
 
 ### Prerequisite: `oracle` subagent
 
-The bundled skill sends `plan` and `review` to a subagent named `oracle`, which OpenCode does not
-ship. Define it as a read-only subagent pinned to a frontier model:
+The bundled skill sends `plan`, `diagnose`, and `review` to a subagent named `oracle`, which
+OpenCode does not ship. Define it as a read-only subagent pinned to a frontier model:
 
 ```jsonc
 {
@@ -84,8 +84,9 @@ ship. Define it as a read-only subagent pinned to a frontier model:
 }
 ```
 
-`handoff` gives the work to the built-in `general` agent, so make sure `general` runs on a frontier
-model (pin `agents.general.model`, or have your own model-selection guidance pick one at dispatch).
+`escalate` gives the work to the built-in `general` agent, so make sure `general` runs on a
+frontier model (pin `agents.general.model`, or have your own model-selection guidance pick one at
+dispatch).
 
 ## Options
 
@@ -136,15 +137,16 @@ flagged with `truncated: true` in the tool metadata.
 
 ### Phase to action
 
-| Phase      | Possible actions                 |
-| ---------- | -------------------------------- |
-| `pre-edit` | `proceed` \| `plan` \| `handoff` |
-| `stuck`    | `proceed` \| `plan` \| `handoff` |
-| `pre-done` | `proceed` \| `review`            |
+| Phase      | Possible actions                      |
+| ---------- | ------------------------------------- |
+| `pre-edit` | `proceed` \| `plan` \| `escalate`     |
+| `stuck`    | `proceed` \| `diagnose` \| `escalate` |
+| `pre-done` | `proceed` \| `review`                 |
 
 - `proceed` — the cheap model can continue solo.
-- `plan` — get a concrete plan from a frontier read-only oracle first.
-- `handoff` — hand the implementation to a frontier model.
+- `plan` — consult a frontier read-only oracle for a concrete plan first.
+- `diagnose` — consult a frontier read-only oracle for root-cause diagnosis and a fix.
+- `escalate` — escalate full implementation to a frontier model.
 - `review` — send the diff and verification output to a frontier read-only oracle before finishing.
 
 ### Output
@@ -180,8 +182,8 @@ instead of failing open.
 
 [`skills/backstop/SKILL.md`](skills/backstop/SKILL.md) tells the agent when to call
 `backstop_check` (before non-trivial edits, when stuck, before declaring done) and how to act on each
-result, with a circuit breaker capping frontier rounds per task. It sends `plan` and `review` to
-`oracle` and `handoff` to `general` (see [Prerequisite](#prerequisite-oracle-subagent)).
+result, with a circuit breaker capping frontier rounds per task. It sends `plan`, `diagnose`, and
+`review` to `oracle` and `escalate` to `general` (see [Prerequisite](#prerequisite-oracle-subagent)).
 
 If a skill named `backstop` already exists in the user's configuration (for example a custom
 `SKILL.md`), the plugin leaves it untouched instead of overwriting it. Set `"skill": false` to

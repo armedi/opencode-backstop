@@ -81,7 +81,7 @@ export default Plugin.define({
         editor.add({
           name: TOOL_NAME,
           description:
-            "Asks a cheap decision model whether this task needs a frontier model now. Returns the action to take (proceed, plan, handoff, review) and why; `fallback: true` means the check failed and recommends nothing.",
+            "Asks a cheap decision model whether this task needs a frontier model now. Returns the action to take (proceed, plan, diagnose, escalate, review) and why; `fallback: true` means the check failed and recommends nothing.",
           input: BACKSTOP_CHECK_INPUT_SCHEMA,
           options: { codemode: false },
           execute: async (rawInput, context) => {

@@ -144,8 +144,8 @@ describe("buildDecisionRequest", () => {
       return action.choices.map((choice) => choice.value)
     }
     expect(values("pre-done")).toEqual(["proceed", "review"])
-    expect(values("pre-edit")).toEqual(["proceed", "plan", "handoff"])
-    expect(values("stuck")).toEqual(["proceed", "plan", "handoff"])
+    expect(values("pre-edit")).toEqual(["proceed", "plan", "escalate"])
+    expect(values("stuck")).toEqual(["proceed", "diagnose", "escalate"])
   })
 
   test("reports no truncation for ordinary inputs", () => {
@@ -205,7 +205,7 @@ describe("synthesizeDecision", () => {
           probabilities: [
             { value: "plan", probability: 0.92 },
             { value: "proceed", probability: 0.06 },
-            { value: "handoff", probability: 0.02 },
+            { value: "escalate", probability: 0.02 },
           ],
         }),
       ],
@@ -220,7 +220,7 @@ describe("synthesizeDecision", () => {
     expect(decision.probabilities).toEqual([
       { action: "plan", probability: 0.92 },
       { action: "proceed", probability: 0.06 },
-      { action: "handoff", probability: 0.02 },
+      { action: "escalate", probability: 0.02 },
     ])
     expect(decision.reason).toBe("Recommended plan (84% confidence). No elevated risk signals.")
   })
@@ -318,7 +318,7 @@ describe("synthesizeDecision", () => {
           probabilities: [
             { value: "proceed", probability: 0.7 },
             { value: "review", probability: 1.4 },
-            { value: "handoff", probability: 0.2 },
+            { value: "escalate", probability: 0.2 },
             { value: true, probability: 0.1 },
           ],
         }),
@@ -397,6 +397,15 @@ describe("synthesizeDecision", () => {
     expect(preDone.action).toBe("proceed")
     expect(preDone.fallback).toBe(true)
     expect(preDone.reason).toContain("invalid action (plan) for phase pre-done")
+
+    const stuck = synthesizeDecision(
+      "stuck",
+      [choiceAnswer({ choice: "plan", confidence: 0.95 })],
+      "m",
+    )
+    expect(stuck.action).toBe("proceed")
+    expect(stuck.fallback).toBe(true)
+    expect(stuck.reason).toContain("invalid action (plan) for phase stuck")
   })
 
   test("fails open on non-choice action answers", () => {

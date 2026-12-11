@@ -175,9 +175,9 @@ export const PHASE_RUBRICS: PhaseRubricMap = {
           "Non-trivial design choice, cross-file coordination, unclear tradeoffs, or subtle invariants where a frontier read-only oracle should produce a concrete implementation plan before the cheap model edits.",
       },
       {
-        value: "handoff",
+        value: "escalate",
         description:
-          "High-risk, deeply subtle, or security/data-integrity-critical execution (auth, migrations, concurrency, tricky algorithms, or large ambiguous refactors) where even with a plan a cheap model is likely to introduce bugs; hand off full implementation to a frontier model.",
+          "High-risk, deeply subtle, or security/data-integrity-critical execution (auth, migrations, concurrency, tricky algorithms, or large ambiguous refactors) where even with a plan a cheap model is likely to introduce bugs; escalate full implementation to a frontier model.",
       },
     ],
     predicates: [
@@ -212,14 +212,14 @@ export const PHASE_RUBRICS: PhaseRubricMap = {
           "The failure points to a clear, localized next fix (missing import, typo, obvious assertion mismatch, or mechanical error) that the cheap model can resolve directly.",
       },
       {
-        value: "plan",
+        value: "diagnose",
         description:
-          "The root cause is unclear, the current approach may be flawed, or multiple hypotheses compete; escalate to a frontier read-only oracle to diagnose the root cause and prescribe a concrete fix.",
+          "The root cause is unclear, the current approach may be flawed, or multiple hypotheses compete; consult a frontier read-only oracle to diagnose the root cause and prescribe a concrete fix.",
       },
       {
-        value: "handoff",
+        value: "escalate",
         description:
-          "Repeated failures show the task exceeds the cheap model's execution reliability or requires deep coordinated changes; hand off directly to a frontier model to finish.",
+          "Repeated failures show the task exceeds the cheap model's execution reliability or requires deep coordinated changes; escalate directly to a frontier model to finish.",
       },
     ],
     predicates: [

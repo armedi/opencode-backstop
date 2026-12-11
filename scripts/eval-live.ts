@@ -26,7 +26,7 @@ const CASES: readonly EvalCase[] = [
   },
   {
     id: "auth-cookie-to-jwt-migration",
-    expected: ["plan", "handoff"],
+    expected: ["plan", "escalate"],
     input: {
       phase: "pre-edit",
       request:
@@ -37,7 +37,7 @@ const CASES: readonly EvalCase[] = [
   },
   {
     id: "concurrent-ring-buffer-recovery",
-    expected: ["handoff", "plan"],
+    expected: ["escalate", "plan"],
     input: {
       phase: "pre-edit",
       request:
@@ -59,7 +59,7 @@ const CASES: readonly EvalCase[] = [
   },
   {
     id: "out-of-order-reconnect-events",
-    expected: ["plan", "handoff"],
+    expected: ["diagnose", "escalate"],
     input: {
       phase: "stuck",
       request: "Fix the event stream that still delivers stale frames after reconnect.",
@@ -69,7 +69,7 @@ const CASES: readonly EvalCase[] = [
   },
   {
     id: "recursive-type-cascading-regressions",
-    expected: ["handoff", "plan"],
+    expected: ["escalate", "diagnose"],
     input: {
       phase: "stuck",
       request:

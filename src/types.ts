@@ -2,8 +2,8 @@
 export const PHASES = ["pre-edit", "stuck", "pre-done"] as const
 export type Phase = (typeof PHASES)[number]
 
-export type PreEditAction = "proceed" | "plan" | "handoff"
-export type StuckAction = "proceed" | "plan" | "handoff"
+export type PreEditAction = "proceed" | "plan" | "escalate"
+export type StuckAction = "proceed" | "diagnose" | "escalate"
 export type PreDoneAction = "proceed" | "review"
 
 /** Maps each phase to the set of actions it permits. */
