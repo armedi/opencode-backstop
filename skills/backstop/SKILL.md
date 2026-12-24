@@ -7,10 +7,10 @@ Load the `routing` skill before any backstop subagent dispatch, then dispatch `o
 
 At each checkpoint, call `backstop_check`:
 
-1. **Pre-edit** (`phase: "pre-edit"`). Skip only typo or docs fixes under ~20 lines with no behavior or API change. Evidence: the files you will change, their callers, the invariants at risk, your proposed approach.
+1. **Pre-edit** (`phase: "pre-edit"`), once scope is clear, before designing. Skip only typo or docs fixes under ~20 lines with no behavior or API change. Evidence: files and callers in scope, invariants at risk, open questions.
    - `plan`: consult `oracle` for a concrete plan, then implement it yourself.
    - `escalate`: dispatch `general` to implement and verify; skip `pre-done`.
-2. **Stuck** (`phase: "stuck"`), after two failed attempts or an unexpected failure or contradiction. Evidence: attempt count, approaches tried, exact errors, ruled-out hypotheses.
+2. **Stuck** (`phase: "stuck"`), after two failed attempts or an unexpected failure or contradiction. Evidence: attempt count, approaches tried, exact errors.
    - `proceed` a second time in the same task: treat it as `diagnose`.
    - `diagnose`: consult `oracle` for root-cause diagnosis and fix, then apply it yourself.
    - `escalate`: dispatch `general` with the failure evidence to finish; skip `pre-done`.
@@ -19,6 +19,7 @@ At each checkpoint, call `backstop_check`:
 
 ## Rules
 
+- **Frontier briefs.** Send `oracle` and `general` the problem and settled constraints; leave the approach and diagnosis to them.
 - **Commits.** Commit each locally verified step. The message body is the design rationale, rejected alternatives included, that a cold reviewer needs. Pass this rule on when you `escalate`.
 - **Circuit breaker.** One consult round (`plan` or `diagnose`) and one `review` round per task. Once a round is spent, its next trigger becomes one `escalate`; if that fails too, report the concrete blocker to the user.
 - **Fallback.** An action you choose after `fallback: true` spends rounds like the check's own.
