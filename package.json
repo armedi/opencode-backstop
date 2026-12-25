@@ -1,6 +1,6 @@
 {
   "name": "opencode-backstop",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "OpenCode plugin providing the backstop_check System-1 decision tool and bundled backstop skill.",
   "type": "module",
   "exports": {
