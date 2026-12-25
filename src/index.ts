@@ -1,4 +1,4 @@
-import { Plugin } from "@opencode/plugin"
+import { Plugin, Skill } from "@opencode/plugin"
 
 import { evaluateBackstop, matchesAnyModel, parseOptions } from "./decision.ts"
 import {
@@ -15,46 +15,20 @@ import type { ModelRef } from "./types.ts"
 const TOOL_NAME = "backstop_check"
 const MAX_SUBAGENT_CACHE_ENTRIES = 1024
 
-function formatSkillInjection(id: string, content: string): string {
-  return `<skill_content name="${id}">\n${content}\n</skill_content>`
-}
+type SessionMessages = Awaited<ReturnType<Plugin.Context["session"]["context"]>>
 
-function hasSkillInContext(
-  event: {
-    readonly system: ReadonlyArray<{ readonly text?: string }>
-    readonly messages: ReadonlyArray<{ readonly content?: unknown }>
-  },
-  skillId: string,
-): boolean {
-  const marker = `<skill_content name="${skillId}">`
-
-  for (const part of event.system) {
-    if (typeof part.text === "string" && part.text.includes(marker)) {
-      return true
-    }
-  }
-
-  for (const message of event.messages) {
-    const content = message.content
-    if (typeof content === "string" && content.includes(marker)) {
-      return true
-    }
-    if (Array.isArray(content)) {
-      for (const part of content) {
-        if (
-          typeof part === "object" &&
-          part !== null &&
-          "text" in part &&
-          typeof (part as { text?: unknown }).text === "string" &&
-          (part as { text: string }).text.includes(marker)
-        ) {
-          return true
-        }
-      }
-    }
-  }
-
-  return false
+function hasSkillInContext(messages: SessionMessages, skillId: string): boolean {
+  return messages.some((message) => {
+    if (message.type === "user") return message.skills?.some((skill) => skill.id === skillId) ?? false
+    if (message.type !== "assistant") return false
+    return message.content.some(
+      (part) =>
+        part.type === "tool" &&
+        part.name === "skill" &&
+        part.state.status === "completed" &&
+        part.state.input.id === skillId,
+    )
+  })
 }
 
 export default Plugin.define({
@@ -75,6 +49,17 @@ export default Plugin.define({
     const matchesModel = (model: ModelRef | undefined) =>
       modelPatterns === undefined || (model !== undefined && matchesAnyModel(model, modelPatterns))
     const excludeSubagents = modelPatterns !== undefined && !options.includeSubagents
+
+    const resolveSessionModel = async (
+      session: Awaited<ReturnType<typeof ctx.session.get>>,
+    ): Promise<ModelRef | undefined> => {
+      if (session.model) return session.model
+      if (session.agent) {
+        const { data: agent } = await ctx.agent.get({ agentID: session.agent })
+        if (agent.model) return agent.model
+      }
+      return (await ctx.model.default()).data ?? undefined
+    }
 
     registrations.push(
       await ctx.tool.transform((editor) => {
@@ -138,17 +123,30 @@ export default Plugin.define({
 
           if (!active) {
             delete event.tools[TOOL_NAME]
-            return
-          }
-
-          if (loadedSkill && !hasSkillInContext(event, loadedSkill.id)) {
-            event.system.push({
-              type: "text",
-              text: formatSkillInjection(loadedSkill.id, loadedSkill.content),
-            })
           }
         }),
       )
+
+      if (loadedSkill) {
+        registrations.push(
+          await ctx.session.hook("prompt", async (event) => {
+            const { sessionID, prompt } = event
+            if (prompt.skills?.some((skill) => skill.id === loadedSkill.id)) return
+            try {
+              const session = await ctx.session.get({ sessionID })
+              if (excludeSubagents && session.parentID !== undefined) return
+              if (!matchesModel(await resolveSessionModel(session))) return
+              if (hasSkillInContext(await ctx.session.context({ sessionID }), loadedSkill.id)) return
+              // Attaching an unregistered skill makes OpenCode reject the user's prompt.
+              const { data: skills } = await ctx.skill.list()
+              if (!skills.some((skill) => skill.id === loadedSkill.id)) return
+            } catch {
+              return
+            }
+            prompt.skills = [...(prompt.skills ?? []), { id: Skill.ID.make(loadedSkill.id) }]
+          }),
+        )
+      }
     }
 
     if (typeof ctx.rpc?.register === "function") {
@@ -159,7 +157,10 @@ export default Plugin.define({
           if (!session || !matchesModel(session.model) || (excludeSubagents && session.parentID !== undefined)) {
             return { active: false }
           }
-          const skill = loadedSkill && (modelPatterns !== undefined || options.autoinvoke)
+          const messages = await ctx.session.context({ sessionID }).catch((): SessionMessages => [])
+          const skill = loadedSkill
+            && (modelPatterns !== undefined || options.autoinvoke)
+            && !hasSkillInContext(messages, loadedSkill.id)
             ? loadedSkill.content
             : undefined
           return { active: true, ...(skill ? { skill } : {}) }

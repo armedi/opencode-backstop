@@ -68,6 +68,16 @@ interface FakeSessionContextEvent {
   options: Record<string, unknown>
 }
 
+interface FakePromptEvent {
+  readonly sessionID: string
+  prompt: { text: string; skills?: Array<{ id: string }> }
+}
+
+interface FakeModel {
+  readonly providerID: string
+  readonly id: string
+}
+
 interface HarnessOptions {
   readonly pluginOptions?: Record<string, unknown>
   /** Overrides merged into `options.decision`. */
@@ -76,7 +86,10 @@ interface HarnessOptions {
   /** Credential returned for the commandcode integration; `null` means no active connection. */
   readonly integrationKey?: string | null
   readonly existingSkill?: RegisteredSkill
-  readonly sessions?: Readonly<Record<string, { readonly parentID?: string }>>
+  readonly sessions?: Readonly<
+    Record<string, { readonly parentID?: string; readonly model?: FakeModel; readonly messages?: ReadonlyArray<unknown> }>
+  >
+  readonly defaultModel?: FakeModel
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -87,6 +100,7 @@ function createHarness(options: HarnessOptions = {}) {
   const sessionGetCalls: string[] = []
   const integrationCalls: string[] = []
   const contextHooks: Array<(event: FakeSessionContextEvent) => Promise<void> | void> = []
+  const promptHooks: Array<(event: FakePromptEvent) => Promise<void> | void> = []
   const disposed: string[] = []
 
   let toolTransformCalls = 0
@@ -129,7 +143,9 @@ function createHarness(options: HarnessOptions = {}) {
         }
       },
     },
+    model: { default: async () => ({ data: options.defaultModel ?? null }) },
     skill: {
+      list: async () => ({ data: addedSkills }),
       transform: async (callback: (editor: typeof skillEditor) => void) => {
         skillTransformCalls++
         callback(skillEditor)
@@ -155,12 +171,14 @@ function createHarness(options: HarnessOptions = {}) {
       get: async ({ sessionID }: { readonly sessionID: string }) => {
         sessionGetCalls.push(sessionID)
         const entry = options.sessions?.[sessionID]
-        return { id: sessionID, ...(entry?.parentID ? { parentID: entry.parentID } : {}) }
+        return { id: sessionID, ...(entry?.parentID ? { parentID: entry.parentID } : {}), ...(entry?.model ? { model: entry.model } : {}) }
       },
+      context: async ({ sessionID }: { readonly sessionID: string }) => options.sessions?.[sessionID]?.messages ?? [],
       hook: async (
         name: string,
-        callback: (event: FakeSessionContextEvent) => Promise<void> | void,
+        callback: (event: any) => Promise<void> | void,
       ) => {
+        if (name === "prompt") promptHooks.push(callback)
         if (name === "context") {
           contextHooks.push(callback)
         }
@@ -189,6 +207,7 @@ function createHarness(options: HarnessOptions = {}) {
     sessionGetCalls,
     integrationCalls,
     contextHooks,
+    promptHooks,
     disposed,
     existingSkill: options.existingSkill,
     get toolTransformCalls() {
@@ -397,7 +416,7 @@ describe("backstop plugin", () => {
     expect(harness.disposed).toEqual(["tool", "skill"])
   })
 
-  test("model-scoped mode gates backstop_check and auto-injects the skill only for matching top-level sessions", async () => {
+  test("model-scoped mode gates backstop_check only for matching top-level sessions", async () => {
     const harness = createHarness({
       pluginOptions: { activeModels: ["*deepseek*"] },
       sessions: {
@@ -410,7 +429,7 @@ describe("backstop plugin", () => {
     expect(harness.contextHooks).toHaveLength(1)
     const hook = harness.contextHooks[0]!
 
-    // Matching top-level DeepSeek session: keeps tool and injects skill into system.
+    // Matching top-level DeepSeek session: keeps the tool and leaves system untouched.
     const deepseekEvent: FakeSessionContextEvent = {
       sessionID: "ses_top",
       agent: "build",
@@ -425,16 +444,13 @@ describe("backstop plugin", () => {
     }
     await hook(deepseekEvent)
     expect(deepseekEvent.tools.backstop_check).toBeDefined()
-    expect(deepseekEvent.system).toHaveLength(2)
-    expect(deepseekEvent.system[1]?.text).toContain('<skill_content name="backstop">')
-    expect(deepseekEvent.system[1]?.text).toContain("backstop_check")
+    expect(deepseekEvent.system).toHaveLength(1)
 
-    // Calling hook again on the same session memoizes session.get and avoids duplicate skill injection.
+    // Calling hook again on the same session memoizes session.get.
     await hook(deepseekEvent)
     expect(harness.sessionGetCalls).toEqual(["ses_top"])
-    expect(deepseekEvent.system).toHaveLength(2)
 
-    // Non-matching frontier model: deletes backstop_check tool and injects nothing.
+    // Non-matching frontier model: deletes the backstop_check tool.
     const opusEvent: FakeSessionContextEvent = {
       sessionID: "ses_top",
       agent: "build",
@@ -469,37 +485,58 @@ describe("backstop plugin", () => {
     expect(childEvent.system).toHaveLength(1)
 
     if (typeof cleanup === "function") await cleanup()
-    expect(harness.disposed).toEqual(["tool", "skill", "session.hook:context"])
+    expect(harness.disposed).toEqual(["tool", "skill", "session.hook:context", "session.hook:prompt"])
   })
 
-  test("skips duplicate injection when the skill is already present in messages", async () => {
+  test("attaches the skill to a prompt only when a matching session lacks it", async () => {
+    const deepseek = { providerID: "commandcode", id: "deepseek/deepseek-v4.1-flash" }
+    const opus = { providerID: "claude-agent", id: "opus" }
+    const attached = { type: "user", skills: [{ id: "backstop" }] }
+    const loaded = {
+      type: "assistant",
+      content: [{ type: "tool", name: "skill", state: { status: "completed", input: { id: "backstop" } } }],
+    }
     const harness = createHarness({
-      pluginOptions: { activeModels: ["*deepseek*"], includeSubagents: true },
+      pluginOptions: { activeModels: ["*deepseek*"] },
+      defaultModel: deepseek,
+      sessions: {
+        ses_new: { model: deepseek },
+        ses_default: {},
+        ses_opus: { model: opus },
+        ses_child: { model: deepseek, parentID: "ses_new" },
+        ses_attached: { model: deepseek, messages: [attached] },
+        ses_loaded: { model: deepseek, messages: [loaded] },
+      },
     })
     await plugin.setup(harness.ctx)
-    const hook = harness.contextHooks[0]!
 
-    const event: FakeSessionContextEvent = {
-      sessionID: "ses_manual",
-      agent: "build",
-      model: { providerID: "opencode", id: "deepseek-v4.1-flash-free" },
-      system: [{ type: "text", text: "base prompt" }],
-      messages: [{ role: "user", content: '<skill_content name="backstop">\n...\n</skill_content>' }],
-      tools: { backstop_check: { description: "gate", input: {} } },
-      options: {},
+    const skillsAfter = async (sessionID: string, skills?: Array<{ id: string }>) => {
+      const event: FakePromptEvent = { sessionID, prompt: { text: "hi", ...(skills ? { skills } : {}) } }
+      await harness.promptHooks[0]!(event)
+      return event.prompt.skills?.map((skill) => skill.id) ?? []
     }
-    await hook(event)
-    expect(event.tools.backstop_check).toBeDefined()
-    expect(event.system).toHaveLength(1)
-    expect(harness.sessionGetCalls).toHaveLength(0)
+
+    expect(await skillsAfter("ses_new")).toEqual(["backstop"])
+    expect(await skillsAfter("ses_new", [{ id: "other" }])).toEqual(["other", "backstop"])
+    expect(await skillsAfter("ses_new", [{ id: "backstop" }])).toEqual(["backstop"])
+    expect(await skillsAfter("ses_default")).toEqual(["backstop"])
+    expect(await skillsAfter("ses_opus")).toEqual([])
+    expect(await skillsAfter("ses_child")).toEqual([])
+    expect(await skillsAfter("ses_attached")).toEqual([])
+    expect(await skillsAfter("ses_loaded")).toEqual([])
+
+    // An unregistered skill would make OpenCode reject the prompt.
+    harness.addedSkills.length = 0
+    expect(await skillsAfter("ses_new")).toEqual([])
   })
 
-  test("includeSubagents activates backstop in child sessions and skill: false skips injection", async () => {
+  test("includeSubagents activates backstop in child sessions and skill: false attaches nothing", async () => {
     const harness = createHarness({
       pluginOptions: { activeModels: ["*deepseek*"], includeSubagents: true, skill: false },
       sessions: { ses_child: { parentID: "ses_top" } },
     })
     await plugin.setup(harness.ctx)
+    expect(harness.promptHooks).toHaveLength(0)
     const hook = harness.contextHooks[0]!
 
     const event: FakeSessionContextEvent = {
